@@ -1,6 +1,6 @@
 /* Service worker: app-schil offline beschikbaar, Scryfall-plaatjes gecachet, API altijd live. */
-const VERSION = 'mtg-v2';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'decks.css', 'decks.js', 'manifest.webmanifest',
+const VERSION = 'mtg-v3';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'decks.css', 'decks.js', 'sync.js', 'sync-config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'https://cdn.jsdelivr.net/npm/mana-font@1.18.0/css/mana.min.css'];
 self.addEventListener('install', e => e.waitUntil(
@@ -10,7 +10,7 @@ self.addEventListener('activate', e => e.waitUntil(
     .then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.hostname === 'api.scryfall.com') return;           // API: altijd netwerk
+  if (e.request.method !== 'GET' || url.hostname === 'api.scryfall.com' || url.hostname.endsWith('.supabase.co')) return; // API's: altijd netwerk
   if (url.hostname === 'cards.scryfall.io') {                                              // plaatjes: cache eerst
     e.respondWith(caches.open('mtg-img').then(async c => (await c.match(e.request)) ||
       fetch(e.request).then(r => { if (r.ok || r.type === 'opaque') c.put(e.request, r.clone()); return r; })));
