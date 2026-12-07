@@ -1,6 +1,6 @@
 /* Service worker: app-schil offline beschikbaar, Scryfall-plaatjes gecachet, API altijd live. */
-const VERSION = 'mtg-v2';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'decks.css', 'decks.js', 'manifest.webmanifest',
+const VERSION = 'mtg-v3';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'decks.css', 'decks.js', 'scan.css', 'scan.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'https://cdn.jsdelivr.net/npm/mana-font@1.18.0/css/mana.min.css'];
 self.addEventListener('install', e => e.waitUntil(
