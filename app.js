@@ -266,6 +266,124 @@ function undoToast(msg, undo) {
   toast.t = setTimeout(() => t.classList.remove('show'), 6000);
 }
 
+/* ---------- precon of geplakte lijst in één keer toevoegen ---------- */
+const MTGJSON = 'https://mtgjson.com/api/v5/';
+const bulk = $('#bulk');
+let deckList = null, bulkItems = [], bulkSource = '';
+const bulkStep = step => {
+  $('#bulkPick').hidden = step !== 'pick'; $('#bulkPaste').hidden = step !== 'paste'; $('#bulkPreview').hidden = step !== 'preview';
+  $('#bulkAdd').hidden = step !== 'preview'; $('#bulkBack').hidden = step !== 'preview';
+};
+$('#bulkCancel').onclick = () => bulk.close();
+$('#bulkBack').onclick = () => bulkStep(bulkSource === 'paste' ? 'paste' : 'pick');
+$('#openPaste').onclick = () => { bulkSource = 'paste'; $('#bulkTitle').textContent = 'Lijst plakken'; bulkStep('paste'); bulk.showModal(); };
+$('#openPrecon').onclick = async () => {
+  bulkSource = 'precon'; $('#bulkTitle').textContent = 'Precon toevoegen'; bulkStep('pick'); bulk.showModal();
+  if (deckList) return drawPrecons();
+  try {
+    const r = await fetch(MTGJSON + 'DeckList.json'); if (!r.ok) throw new Error('HTTP ' + r.status);
+    deckList = (await r.json()).data.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
+    const types = [...new Set(deckList.map(d => d.type).filter(Boolean))].sort();
+    $('#preconType').innerHTML = '<option value="">Alle soorten</option>' + types.map(t => `<option>${esc(t)}</option>`).join('');
+    if (types.includes('Commander Deck')) $('#preconType').value = 'Commander Deck';
+    drawPrecons(); $('#preconQ').focus();
+  } catch (e) {
+    $('#preconList').innerHTML = `<li class="hint">De precon-lijst van MTGJSON kon niet geladen worden (${esc(e.message)}). Gebruik <b>Lijst plakken</b> met de decklijst van de precon.</li>`;
+  }
+};
+function drawPrecons() {
+  const f = $('#preconQ').value.trim().toLowerCase(), t = $('#preconType').value;
+  const list = deckList.filter(d => (!t || d.type === t) && (!f || (d.name + ' ' + d.code).toLowerCase().includes(f))).slice(0, 150);
+  $('#preconList').innerHTML = list.map(d => `<li><button type="button" data-file="${esc(d.fileName)}">
+    <span>${esc(d.name)} <span class="d">${esc(d.code)}</span></span><span class="d">${esc((d.releaseDate || '').slice(0, 4))}</span></button></li>`).join('')
+    || '<li class="hint">Geen precons gevonden.</li>';
+}
+$('#preconQ').oninput = () => deckList && drawPrecons();
+$('#preconType').onchange = () => deckList && drawPrecons();
+$('#preconList').onclick = async ev => {
+  const b = ev.target.closest('button[data-file]'); if (!b) return;
+  b.querySelector('.d').textContent = 'laden…';
+  try {
+    const r = await fetch(MTGJSON + 'decks/' + encodeURIComponent(b.dataset.file) + '.json'); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = (await r.json()).data;
+    const items = [];
+    for (const board of ['commander', 'mainBoard', 'sideBoard'])
+      (d[board] || []).forEach(c => items.push({qty: c.count || 1, foil: !!c.isFoil, sid: c.identifiers?.scryfallId, set: c.setCode, cn: c.number, name: c.name}));
+    await resolveBulk(items, d.name);
+  } catch (e) { toast('Precon laden mislukt: ' + e.message); drawPrecons(); }
+};
+function parseList(text) {
+  const items = [];
+  for (let line of text.split(/\r?\n/)) {
+    line = line.trim();
+    if (!line || /^(\/\/|#)/.test(line) || /^(deck|commander|sideboard|companion|maybeboard|about|name)\b:?$/i.test(line)) continue;
+    let foil = /\*(F|E)\*|\(foil\)/i.test(line); line = line.replace(/\*(F|E)\*|\(foil\)|\[[^\]]*\]|\^[^^]*\^/gi, '').trim();
+    const m = line.match(/^(\d+)\s*x?\s+(.+?)(?:\s+\(([A-Za-z0-9]{2,6})\)(?:\s+(\S+))?)?$/) || line.match(/^()(.+?)(?:\s+\(([A-Za-z0-9]{2,6})\)(?:\s+(\S+))?)?$/);
+    if (!m) continue;
+    items.push({qty: parseInt(m[1]) || 1, foil, name: m[2].trim(), set: m[3]?.toLowerCase(), cn: m[4]});
+  }
+  return items;
+}
+$('#pasteParse').onclick = async () => {
+  const items = parseList($('#pasteText').value);
+  if (!items.length) return toast('Geen kaarten herkend in de lijst');
+  const btn = $('#pasteParse'); btn.disabled = true;
+  try { await resolveBulk(items, 'Geplakte lijst'); } finally { btn.disabled = false; }
+};
+async function resolveBulk(items, title) {
+  const ident = it => it.sid ? {id: it.sid} : it.set && it.cn ? {set: it.set.toLowerCase(), collector_number: String(it.cn)} : it.set ? {name: it.name, set: it.set.toLowerCase()} : {name: it.name};
+  const key = o => o.id ? 'id:' + o.id : o.collector_number ? `sc:${o.set}|${o.collector_number}`.toLowerCase() : 'n:' + o.name.toLowerCase();
+  const uniq = new Map(); items.forEach(it => { const o = ident(it); it.key = key(o); uniq.set(it.key, o); });
+  const found = new Map(), list = [...uniq.values()];
+  for (let i = 0; i < list.length; i += 75) {
+    toast(`Kaarten opzoeken… ${Math.min(i + 75, list.length)}/${list.length}`);
+    const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: list.slice(i, i + 75)})});
+    for (const c of r.data) {
+      prices[c.id] = pickPrices(c);
+      const names = [c.name, ...(c.card_faces || []).map(f => f.name)].map(n => n.toLowerCase());
+      for (const o of list.slice(i, i + 75)) {
+        const k = key(o);
+        if (found.has(k)) continue;
+        if (o.id ? o.id === c.id : o.collector_number ? (o.set === c.set && String(o.collector_number).toLowerCase() === c.collector_number.toLowerCase())
+          : names.includes(o.name.toLowerCase()) && (!o.set || o.set === c.set)) found.set(k, c);
+      }
+    }
+  }
+  bulkItems = items.map(it => {
+    const c = found.get(it.key);
+    if (!c) return {...it, card: null};
+    const fins = c.finishes?.length ? c.finishes : ['nonfoil'];
+    const finish = it.foil ? (fins.includes('foil') ? 'foil' : fins.includes('etched') ? 'etched' : fins[0]) : (fins.includes('nonfoil') ? 'nonfoil' : fins[0]);
+    return {...it, card: c, finish};
+  });
+  drawBulk(title);
+}
+function drawBulk(title) {
+  const ok = bulkItems.filter(x => x.card), miss = bulkItems.filter(x => !x.card);
+  let total = 0; ok.forEach(x => total += (priceOf(prices[x.card.id], x.finish) || 0) * x.qty);
+  const n = ok.reduce((s, x) => s + x.qty, 0);
+  $('#bulkTitle').textContent = title;
+  $('#bulkSummary').textContent = `${n} kaarten, waarde ${fmt(total)}` + (miss.length ? `. ${miss.length} regel(s) niet gevonden, die worden overgeslagen.` : '.');
+  $('#bulkCards').innerHTML = [...miss, ...ok].map(x => x.card
+    ? `<li><span>${x.qty}× ${esc(x.card.name)} <span class="d">${esc(x.card.set.toUpperCase())} #${esc(x.card.collector_number)}${x.finish !== 'nonfoil' ? ' · ' + esc(FIN[x.finish]) : ''}</span></span><span class="pr">${esc(fmt(priceOf(prices[x.card.id], x.finish)))}</span></li>`
+    : `<li class="miss"><span>${x.qty}× ${esc(x.name)}</span><span>niet gevonden</span></li>`).join('');
+  $('#bulkAdd').textContent = `${n} kaarten toevoegen`; $('#bulkAdd').disabled = !ok.length;
+  bulkStep('preview');
+}
+$('#bulkAdd').onclick = () => {
+  const times = Math.max(1, parseInt($('#bulkTimes').value) || 1), cond = $('#bulkCond').value;
+  const before = JSON.stringify(col); let n = 0;
+  for (const x of bulkItems.filter(x => x.card)) {
+    const c = x.card, qty = x.qty * times; n += qty;
+    const same = col.find(e => e.sid === c.id && e.finish === x.finish && e.cond === cond && e.lang === 'en');
+    if (same) same.qty += qty;
+    else col.push({id: uid(), sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number, rarity: c.rarity,
+      finish: x.finish, cond, lang: 'en', qty, img: img(c, 'small'), imgLarge: img(c, 'normal'), added: Date.now()});
+  }
+  persist(); render(); bulk.close(); show('collection');
+  undoToast(`${n} kaarten toegevoegd`, () => { col = JSON.parse(before); persist(); render(); });
+};
+
 /* ---------- export / import ---------- */
 function download(name, text, type) {
   const a = document.createElement('a');

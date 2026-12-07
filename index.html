@@ -60,6 +60,10 @@
       <button class="btn" type="submit">Zoek</button>
     </form>
     <p class="hint" id="searchHint">Tip: <code>Lightning Bolt</code>, <code>woe 12</code> of een Scryfall-zoekopdracht zoals <code>t:dragon c:r</code>.</p>
+    <div class="btnrow bulkrow">
+      <button class="btn ghost" id="openPrecon" type="button">Precon toevoegen</button>
+      <button class="btn ghost" id="openPaste" type="button">Lijst plakken</button>
+    </div>
     <div class="grid" id="results"></div>
     <button class="btn ghost wide" id="moreResults" hidden>Meer resultaten</button>
   </section>
@@ -153,6 +157,43 @@
       <span class="grow"></span>
       <button type="button" class="btn ghost" id="dlgCancel">Annuleer</button>
       <button type="submit" class="btn" id="dlgSave">Toevoegen</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Dialoog: precon of geplakte lijst in één keer toevoegen -->
+<dialog id="bulk">
+  <form method="dialog" id="bulkForm">
+    <h3 id="bulkTitle">Precon toevoegen</h3>
+    <div id="bulkPick">
+      <div class="toolbar">
+        <input type="search" id="preconQ" placeholder="Zoek precon, bv. Eldrazi of Commander 2021" autocomplete="off">
+        <select id="preconType" aria-label="Soort deck"><option value="">Alle soorten</option></select>
+      </div>
+      <ul class="plist" id="preconList"><li class="hint">Precon-lijst laden…</li></ul>
+    </div>
+    <div id="bulkPaste" hidden>
+      <p class="hint">Plak een decklijst, één kaart per regel, bijvoorbeeld <code>1 Sol Ring (C21) 263</code> of <code>4 Lightning Bolt</code>. Werkt met exports van Moxfield, Archidekt, MTG Arena en de meeste andere sites. Zet <code>*F*</code> achter een regel voor foil.</p>
+      <textarea id="pasteText" rows="9" placeholder="1 Atraxa, Grand Unifier (ONE) 196&#10;1 Sol Ring (C21) 263&#10;35 Forest"></textarea>
+      <button class="btn" type="button" id="pasteParse">Lijst lezen</button>
+    </div>
+    <div id="bulkPreview" hidden>
+      <p class="sub" id="bulkSummary"></p>
+      <ul class="plist small" id="bulkCards"></ul>
+      <div class="two">
+        <label>Conditie
+          <select id="bulkCond"><option value="MT">Mint</option><option value="NM" selected>Near Mint</option><option value="EX">Excellent</option><option value="GD">Good</option><option value="LP">Light Played</option><option value="PL">Played</option><option value="PO">Poor</option></select>
+        </label>
+        <label>Aantal keer
+          <input type="number" id="bulkTimes" min="1" value="1" inputmode="numeric">
+        </label>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn ghost" id="bulkBack" hidden>Terug</button>
+      <span class="grow"></span>
+      <button type="button" class="btn ghost" id="bulkCancel">Sluiten</button>
+      <button type="button" class="btn" id="bulkAdd" hidden>Alles toevoegen</button>
     </div>
   </form>
 </dialog>
