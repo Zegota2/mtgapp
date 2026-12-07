@@ -1,0 +1,353 @@
+/* Mijn MTG-collectie: plain JS, geen build-stap. Data via Scryfall (https://scryfall.com/docs/api). */
+'use strict';
+{
+const API = 'https://api.scryfall.com';
+const KEY_COL = 'mtg.collection.v1', KEY_PRICES = 'mtg.prices.v1', KEY_SET = 'mtg.settings.v1';
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const COND = {MT:'Mint',NM:'Near Mint',EX:'Excellent',GD:'Good',LP:'Light Played',PL:'Played',PO:'Poor'};
+const FIN = {nonfoil:'Normaal',foil:'Foil',etched:'Etched foil'};
+
+/* ---------- opslag ---------- */
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Opslaan mislukt: ' + e.message); } };
+let col = load(KEY_COL, []);
+let prices = load(KEY_PRICES, {});
+let settings = Object.assign({cur:'eur'}, load(KEY_SET, {}));
+const persist = () => { save(KEY_COL, col); save(KEY_PRICES, prices); window.dispatchEvent(new CustomEvent('mtg:collection')); };
+if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+
+/* ---------- Scryfall met nette rate limit (max ~10/s) ---------- */
+let last = 0;
+async function sf(path, opts = {}) {
+  const wait = Math.max(0, last + 110 - Date.now());
+  last = Date.now() + wait;
+  if (wait) await new Promise(r => setTimeout(r, wait));
+  const res = await fetch(path.startsWith('http') ? path : API + path,
+    {...opts, headers: {'Accept': 'application/json', ...(opts.body ? {'Content-Type': 'application/json'} : {})}});
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(j.details || ('HTTP ' + res.status)); e.status = res.status; throw e; }
+  return j;
+}
+
+/* ---------- helpers ---------- */
+const img = (c, size = 'normal') => c.image_uris?.[size] || c.card_faces?.[0]?.image_uris?.[size] || '';
+const priceOf = (p, finish, cur = settings.cur) => {
+  if (!p) return null;
+  const k = cur + (finish === 'foil' ? '_foil' : finish === 'etched' ? (cur === 'usd' ? '_etched' : '_foil') : '');
+  const v = p[k] ?? (finish === 'etched' ? p[cur + '_foil'] : null);
+  return v == null ? null : +v;
+};
+const pickPrices = c => ({eur: c.prices?.eur, eur_foil: c.prices?.eur_foil, usd: c.prices?.usd,
+  usd_foil: c.prices?.usd_foil, usd_etched: c.prices?.usd_etched, at: Date.now()});
+const fmt = v => v == null ? 'geen prijs' : new Intl.NumberFormat('nl-NL', {style:'currency', currency: settings.cur.toUpperCase()}).format(v);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600); }
+function ago(ts) {
+  if (!ts) return '';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 2) return 'prijzen net bijgewerkt';
+  if (m < 60) return `prijzen ${m} min oud`;
+  const h = Math.round(m / 60); if (h < 36) return `prijzen ${h} uur oud`;
+  return `prijzen ${Math.round(h / 24)} dagen oud`;
+}
+
+/* ---------- tabs ---------- */
+function show(view) {
+  document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'view-' + view);
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
+  if (view === 'add') setTimeout(() => $('#q').focus(), 50);
+  window.dispatchEvent(new CustomEvent('mtg:view', {detail: view}));
+}
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => show(b.dataset.view));
+window.addEventListener('hashchange', () => show(location.hash.slice(1) || 'collection'));
+
+/* ---------- collectie renderen ---------- */
+function render() {
+  const f = $('#colFilter').value.trim().toLowerCase();
+  const sort = $('#colSort').value;
+  let total = 0, count = 0, oldest = Infinity;
+  const rows = col.map(e => {
+    const p = prices[e.sid]; const unit = priceOf(p, e.finish);
+    if (p?.at) oldest = Math.min(oldest, p.at);
+    total += (unit || 0) * e.qty; count += e.qty;
+    return {e, unit, sum: unit == null ? null : unit * e.qty};
+  });
+  $('#totalValue').textContent = fmt(total);
+  $('#countLine').textContent = `${count} ${count === 1 ? 'kaart' : 'kaarten'}, ${col.length} ${col.length === 1 ? 'regel' : 'regels'}`;
+  $('#priceAge').textContent = col.length ? ago(oldest === Infinity ? 0 : oldest) : '';
+  let list = rows.filter(r => !f || (r.e.name + ' ' + r.e.setName + ' ' + r.e.set).toLowerCase().includes(f));
+  const by = {value: (a, b) => (b.sum ?? -1) - (a.sum ?? -1), name: (a, b) => a.e.name.localeCompare(b.e.name),
+    added: (a, b) => b.e.added - a.e.added, set: (a, b) => a.e.setName.localeCompare(b.e.setName) || (parseInt(a.e.cn) - parseInt(b.e.cn))};
+  list.sort(by[sort]);
+  $('#colEmpty').hidden = col.length > 0;
+  $('#colList').innerHTML = list.map(({e, unit, sum}) => `
+    <li class="item" data-id="${esc(e.id)}" tabindex="0">
+      ${e.img ? `<img src="${esc(e.img)}" alt="" loading="lazy">` : '<div class="ph">?</div>'}
+      <div>
+        <div class="nm"><span class="qty">${e.qty}×</span> ${esc(e.name)}</div>
+        <div class="meta"><span>${esc(e.setName)} #${esc(e.cn)}</span>
+          ${e.finish !== 'nonfoil' ? `<span class="tag foil">${esc(FIN[e.finish])}</span>` : ''}
+          <span class="tag">${esc(e.cond)}</span>${e.lang !== 'en' ? `<span class="tag">${esc(e.lang.toUpperCase())}</span>` : ''}</div>
+      </div>
+      <div class="pr"><strong>${sum == null ? '<span>geen prijs</span>' : esc(fmt(sum))}</strong>${e.qty > 1 && unit != null ? `<span>${esc(fmt(unit))} p.st.</span>` : ''}</div>
+    </li>`).join('') || (col.length ? '<li class="empty">Niets gevonden.</li>' : '');
+}
+$('#colFilter').oninput = render;
+$('#colSort').onchange = () => { settings.sort = $('#colSort').value; save(KEY_SET, settings); render(); };
+const openItem = ev => { const li = ev.target.closest('.item'); if (li) openEdit(col.find(e => e.id === li.dataset.id)); };
+$('#colList').onclick = openItem;
+$('#colList').onkeydown = ev => { if (ev.key === 'Enter') openItem(ev); };
+
+/* ---------- prijzen verversen (75 per verzoek) ---------- */
+async function refreshPrices(quiet) {
+  const ids = [...new Set(col.map(e => e.sid))];
+  if (!ids.length) return;
+  const btn = $('#refreshPrices'); btn.disabled = true;
+  try {
+    for (let i = 0; i < ids.length; i += 75) {
+      btn.textContent = `Bezig… ${Math.min(i + 75, ids.length)}/${ids.length}`;
+      const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids.slice(i, i + 75).map(id => ({id}))})});
+      r.data.forEach(c => prices[c.id] = pickPrices(c));
+    }
+    persist(); render(); if (!quiet) toast('Prijzen bijgewerkt');
+  } catch (e) { toast('Prijzen ophalen mislukt: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = 'Prijzen verversen'; }
+}
+$('#refreshPrices').onclick = () => refreshPrices(false);
+
+/* ---------- zoeken ---------- */
+let next = null, acSel = -1, acTimer;
+const q = $('#q'), ac = $('#ac');
+q.oninput = () => {
+  clearTimeout(acTimer); const v = q.value.trim();
+  if (v.length < 2 || /^\w{2,6}\s+\S+$/.test(v) && /\d/.test(v)) { ac.hidden = true; return; }
+  acTimer = setTimeout(async () => {
+    try {
+      const r = await sf('/cards/autocomplete?q=' + encodeURIComponent(v));
+      acSel = -1;
+      ac.innerHTML = r.data.slice(0, 10).map(n => `<li>${esc(n)}</li>`).join('');
+      ac.hidden = !r.data.length;
+    } catch { ac.hidden = true; }
+  }, 220);
+};
+q.onkeydown = ev => {
+  const items = [...ac.children]; if (ac.hidden || !items.length) return;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault(); acSel = (acSel + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items.forEach((li, i) => li.classList.toggle('on', i === acSel));
+  } else if (ev.key === 'Enter' && acSel >= 0) { ev.preventDefault(); q.value = items[acSel].textContent; ac.hidden = true; search(); }
+  else if (ev.key === 'Escape') ac.hidden = true;
+};
+ac.onclick = ev => { const li = ev.target.closest('li'); if (li) { q.value = li.textContent; ac.hidden = true; search(true); } };
+document.addEventListener('click', ev => { if (!ev.target.closest('.ac-wrap')) ac.hidden = true; });
+$('#searchForm').onsubmit = ev => { ev.preventDefault(); ac.hidden = true; search(); };
+
+async function search(exactName) {
+  const v = q.value.trim(); if (!v) return;
+  const grid = $('#results'); grid.innerHTML = '<p class="hint">Zoeken…</p>'; $('#moreResults').hidden = true;
+  try {
+    const m = v.match(/^([a-z0-9]{2,6})\s+([0-9]+[a-z★†]*)$/i);
+    if (m) {                                    // setcode + verzamelnummer: direct openen
+      const c = await sf(`/cards/${m[1].toLowerCase()}/${encodeURIComponent(m[2])}`);
+      grid.innerHTML = ''; resultsCache = [c]; drawResults([c], false); openAdd(c); return;
+    }
+    const query = exactName ? `!"${v}"` : v;
+    const r = await sf('/cards/search?unique=prints&order=released&q=' + encodeURIComponent(query + ' game:paper'));
+    resultsCache = r.data; next = r.has_more ? r.next_page : null;
+    drawResults(r.data, false);
+    $('#searchHint').textContent = `${r.total_cards} drukken gevonden. Tik op een kaart om toe te voegen.`;
+  } catch (e) {
+    grid.innerHTML = `<p class="hint">${e.status === 404 ? 'Geen kaarten gevonden.' : 'Zoeken mislukt: ' + esc(e.message)}</p>`;
+  }
+}
+let resultsCache = [];
+function drawResults(cards, append) {
+  const html = cards.map(c => {
+    const pr = priceOf(pickPrices(c), 'nonfoil') ?? priceOf(pickPrices(c), 'foil');
+    return `<button class="res" data-id="${esc(c.id)}">
+      ${img(c) ? `<img src="${esc(img(c))}" alt="${esc(c.name)}" loading="lazy">` : `<div class="ph">${esc(c.name)}</div>`}
+      <div class="cap"><span>${esc(c.set.toUpperCase())} #${esc(c.collector_number)}</span><span>${pr == null ? '' : esc(fmt(pr))}</span></div>
+    </button>`;
+  }).join('');
+  const grid = $('#results');
+  if (append) grid.insertAdjacentHTML('beforeend', html); else grid.innerHTML = html;
+  $('#moreResults').hidden = !next;
+}
+$('#results').onclick = ev => { const b = ev.target.closest('.res'); if (b) openAdd(resultsCache.find(c => c.id === b.dataset.id)); };
+$('#moreResults').onclick = async () => {
+  if (!next) return;
+  try { const r = await sf(next); next = r.has_more ? r.next_page : null; resultsCache.push(...r.data); drawResults(r.data, true); }
+  catch (e) { toast('Laden mislukt: ' + e.message); }
+};
+
+/* ---------- dialoog: toevoegen en bewerken ---------- */
+const dlg = $('#dlg');
+let dlgCard = null, dlgEntry = null, dlgPrints = [];
+function finishesOf(c) { return (c.finishes?.length ? c.finishes : ['nonfoil']).filter(f => FIN[f]); }
+function fillDialog(c) {
+  dlgCard = c;
+  $('#dlgImg').src = img(c, 'normal'); $('#dlgImg').alt = c.name;
+  $('#dlgName').textContent = c.name;
+  $('#dlgSet').textContent = `${c.set_name} (${c.set.toUpperCase()}) #${c.collector_number} · ${c.rarity}`;
+  const p = pickPrices(c);
+  $('#dlgPrices').textContent = finishesOf(c).map(f => `${FIN[f]}: ${fmt(priceOf(p, f))}`).join(' · ');
+  $('#dlgLink').href = c.scryfall_uri?.startsWith('https://') ? c.scryfall_uri : 'https://scryfall.com';
+  const cur = $('#dlgFinish').value;
+  $('#dlgFinish').innerHTML = finishesOf(c).map(f => `<option value="${f}">${FIN[f]}</option>`).join('');
+  if (finishesOf(c).includes(cur)) $('#dlgFinish').value = cur;
+}
+async function loadPrints(c) {
+  const sel = $('#dlgPrint');
+  sel.innerHTML = `<option value="${esc(c.id)}">${esc(c.set_name)} #${esc(c.collector_number)}</option>`;
+  dlgPrints = [c];
+  try {
+    const r = await sf(c.prints_search_uri || `/cards/search?unique=prints&q=oracleid:${c.oracle_id}`);
+    if (dlgCard?.oracle_id !== c.oracle_id) return;
+    dlgPrints = r.data.filter(x => x.games?.includes('paper') ?? true);
+    if (!dlgPrints.some(x => x.id === c.id)) dlgPrints.unshift(c);
+    sel.innerHTML = dlgPrints.map(x => `<option value="${esc(x.id)}">${esc(x.set_name)} (${esc(x.set.toUpperCase())}) #${esc(x.collector_number)}${x.prices?.eur ? ' · €' + esc(x.prices.eur) : ''}</option>`).join('');
+    sel.value = dlgCard.id;
+  } catch { /* alleen de huidige druk */ }
+}
+$('#dlgPrint').onchange = () => { const c = dlgPrints.find(x => x.id === $('#dlgPrint').value); if (c) fillDialog(c); };
+function openAdd(c) {
+  if (!c) return;
+  dlgEntry = null; $('#dlgQty').value = 1; $('#dlgCond').value = 'NM'; $('#dlgLang').value = 'en';
+  $('#dlgFinish').value = 'nonfoil';
+  fillDialog(c); loadPrints(c);
+  $('#dlgSave').textContent = 'Toevoegen'; $('#dlgDelete').hidden = true;
+  dlg.showModal();
+}
+async function openEdit(e) {
+  if (!e) return;
+  dlgEntry = e;
+  $('#dlgQty').value = e.qty; $('#dlgCond').value = e.cond; $('#dlgLang').value = e.lang;
+  const stub = {id: e.sid, oracle_id: e.oid, name: e.name, set: e.set, set_name: e.setName, collector_number: e.cn,
+    rarity: e.rarity || '', finishes: [e.finish], image_uris: {normal: e.imgLarge || e.img}, prices: prices[e.sid] || {}};
+  fillDialog(stub); $('#dlgFinish').value = e.finish;
+  $('#dlgSave').textContent = 'Opslaan'; $('#dlgDelete').hidden = false;
+  dlg.showModal();
+  try { const c = await sf('/cards/' + e.sid); if (dlgEntry === e) { prices[c.id] = pickPrices(c); fillDialog(c); $('#dlgFinish').value = e.finish; loadPrints(c); } }
+  catch { /* offline: stub blijft staan */ }
+}
+dlg.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
+  const i = $('#dlgQty'); i.value = Math.max(1, (+i.value || 1) + +b.dataset.step);
+});
+$('#dlgCancel').onclick = () => dlg.close();
+$('#dlgDelete').onclick = () => {
+  const b = $('#dlgDelete');
+  if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Zeker weten?'; return; }
+  const gone = dlgEntry; col = col.filter(e => e !== gone); persist(); render(); dlg.close();
+  undoToast(`${gone.name} verwijderd`, () => { col.push(gone); persist(); render(); });
+};
+dlg.addEventListener('close', () => { const b = $('#dlgDelete'); b.dataset.armed = ''; b.textContent = 'Verwijder'; });
+$('#dlgForm').onsubmit = ev => {
+  ev.preventDefault();
+  const c = dlgCard, qty = Math.max(1, parseInt($('#dlgQty').value) || 1);
+  const data = {sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number,
+    rarity: c.rarity, finish: $('#dlgFinish').value, cond: $('#dlgCond').value, lang: $('#dlgLang').value,
+    img: img(c, 'small') || dlgEntry?.img || '', imgLarge: img(c, 'normal') || dlgEntry?.imgLarge || ''};
+  if (c.prices && Object.keys(c.prices).length) prices[c.id] = c.prices.at ? c.prices : pickPrices(c);
+  if (dlgEntry) Object.assign(dlgEntry, data, {qty});
+  else {
+    const same = col.find(e => e.sid === data.sid && e.finish === data.finish && e.cond === data.cond && e.lang === data.lang);
+    if (same) same.qty += qty; else col.push({id: uid(), ...data, qty, added: Date.now()});
+  }
+  persist(); render(); dlg.close();
+  toast(dlgEntry ? 'Opgeslagen' : `${qty}× ${c.name} toegevoegd`);
+  if (!dlgEntry && /^[a-z0-9]{2,6}\s+\d/i.test(q.value.trim())) { q.select(); }
+};
+function undoToast(msg, undo) {
+  const t = $('#toast'); t.innerHTML = `${esc(msg)} · <u style="pointer-events:auto;cursor:pointer">Ongedaan maken</u>`;
+  t.classList.add('show'); clearTimeout(toast.t);
+  t.querySelector('u').onclick = () => { undo(); t.classList.remove('show'); };
+  toast.t = setTimeout(() => t.classList.remove('show'), 6000);
+}
+
+/* ---------- export / import ---------- */
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const csvCell = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+function toCsv() {
+  const head = ['name','set','collector_number','quantity','foil','condition','language','scryfall_id','price_' + settings.cur];
+  return [head.join(','), ...col.map(e => [e.name, e.set, e.cn, e.qty, e.finish === 'nonfoil' ? '' : e.finish, e.cond, e.lang, e.sid,
+    priceOf(prices[e.sid], e.finish) ?? ''].map(csvCell).join(','))].join('\n');
+}
+$('#exportJson').onclick = () => download(`mtg-collectie-${today()}.json`, JSON.stringify({version: 1, exported: Date.now(), collection: col}, null, 1), 'application/json');
+$('#exportCsv').onclick = () => download(`mtg-collectie-${today()}.csv`, toCsv(), 'text/csv');
+$('#copyList').onclick = async () => {
+  const sum = {}; col.forEach(e => sum[e.name] = (sum[e.name] || 0) + e.qty);
+  const text = Object.entries(sum).sort((a, b) => a[0].localeCompare(b[0])).map(([n, k]) => `${k} ${n}`).join('\n');
+  try { await navigator.clipboard.writeText(text); toast('Lijst gekopieerd'); } catch { toast('Kopiëren lukte niet'); }
+};
+function parseCsv(text) {
+  const rows = []; let row = [], cell = '', inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') inQ = false; else cell += ch; }
+    else if (ch === '"') inQ = true; else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim()));
+}
+$('#importFile').onchange = async ev => {
+  const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+  const text = await file.text();
+  try {
+    let entries = [];
+    if (/^\s*[{[]/.test(text)) {
+      const j = JSON.parse(text); entries = (Array.isArray(j) ? j : j.collection || []).filter(e => e && e.sid && e.name);
+      entries.forEach(e => { e.id = e.id || uid(); e.qty = Math.max(1, +e.qty || 1); e.finish = FIN[e.finish] ? e.finish : 'nonfoil'; e.cond = COND[e.cond] ? e.cond : 'NM'; e.lang = e.lang || 'en'; e.added = e.added || Date.now(); });
+    } else {
+      const [head, ...rows] = parseCsv(text); const h = head.map(x => x.trim().toLowerCase());
+      const ix = n => h.indexOf(n);
+      if (ix('scryfall_id') < 0) throw new Error('CSV mist kolom scryfall_id');
+      const ids = rows.map(r => r[ix('scryfall_id')]).filter(Boolean);
+      const cards = {};
+      for (let i = 0; i < ids.length; i += 75) {
+        toast(`Kaarten ophalen… ${Math.min(i + 75, ids.length)}/${ids.length}`);
+        const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids.slice(i, i + 75).map(id => ({id}))})});
+        r.data.forEach(c => { cards[c.id] = c; prices[c.id] = pickPrices(c); });
+      }
+      entries = rows.map(r => { const c = cards[r[ix('scryfall_id')]]; if (!c) return null;
+        const fin = (r[ix('foil')] || '').toLowerCase();
+        return {id: uid(), sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number, rarity: c.rarity,
+          finish: fin === 'etched' ? 'etched' : fin && fin !== 'false' && fin !== 'nonfoil' ? 'foil' : 'nonfoil',
+          cond: COND[(r[ix('condition')] || '').toUpperCase()] ? r[ix('condition')].toUpperCase() : 'NM', lang: r[ix('language')] || 'en',
+          qty: Math.max(1, parseInt(r[ix('quantity')]) || 1), img: img(c, 'small'), imgLarge: img(c, 'normal'), added: Date.now()};
+      }).filter(Boolean);
+    }
+    if (!entries.length) throw new Error('geen kaarten gevonden in het bestand');
+    const before = col.length;
+    entries.forEach(n => { const same = col.find(e => e.sid === n.sid && e.finish === n.finish && e.cond === n.cond && e.lang === n.lang);
+      if (same) same.qty += n.qty; else col.push(n); });
+    persist(); render(); toast(`${entries.length} regels geïmporteerd (${col.length - before} nieuw)`);
+  } catch (e) { toast('Importeren mislukt: ' + e.message); }
+};
+
+/* ---------- instellingen ---------- */
+document.querySelectorAll('input[name=cur]').forEach(r => {
+  r.checked = r.value === settings.cur;
+  r.onchange = () => { settings.cur = r.value; save(KEY_SET, settings); render(); window.dispatchEvent(new CustomEvent('mtg:settings', {detail: settings})); };
+});
+if (settings.sort) $('#colSort').value = settings.sort;
+async function storageInfo() {
+  try { const e = await navigator.storage?.estimate?.(); const p = await navigator.storage?.persisted?.();
+    $('#storageInfo').textContent = `Opslag: ${col.length} regels op dit apparaat${p ? ', beschermd tegen automatisch opruimen' : ''}.`; } catch {}
+}
+
+/* ---------- start ---------- */
+render(); storageInfo();
+show(location.hash.slice(1) || 'collection');
+const stale = col.some(e => !prices[e.sid] || Date.now() - prices[e.sid].at > 12 * 3600e3);
+if (stale && navigator.onLine) refreshPrices(true);
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}

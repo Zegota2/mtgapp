@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mijn MTG-collectie</title>
+<meta name="description" content="Beheer je Magic: The Gathering collectie met actuele prijzen van Scryfall.">
+<meta name="theme-color" content="#16131f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Cinzel:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="decks.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Collectie</h1>
+    <span class="sub" id="countLine">0 kaarten</span>
+  </div>
+  <div class="total">
+    <span class="lbl">Totale waarde</span>
+    <strong id="totalValue">€ 0,00</strong>
+    <span class="sub" id="priceAge"></span>
+  </div>
+</header>
+
+<main>
+  <!-- COLLECTIE -->
+  <section class="view" id="view-collection">
+    <div class="toolbar">
+      <input type="search" id="colFilter" placeholder="Zoek in je collectie" autocomplete="off">
+      <select id="colSort" aria-label="Sorteren">
+        <option value="value">Waarde</option>
+        <option value="name">Naam</option>
+        <option value="added">Nieuwste</option>
+        <option value="set">Set</option>
+      </select>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="refreshPrices">Prijzen verversen</button>
+    </div>
+    <ul class="list" id="colList"></ul>
+    <div class="empty" id="colEmpty" hidden>
+      <p><strong>Nog geen kaarten.</strong></p>
+      <p>Ga naar <em>Toevoegen</em> om kaarten op naam te zoeken, of tik setcode en nummer in (bijvoorbeeld <code>mh3 123</code>).</p>
+    </div>
+  </section>
+
+  <!-- TOEVOEGEN -->
+  <section class="view" id="view-add" hidden>
+    <form id="searchForm" class="toolbar" autocomplete="off">
+      <div class="ac-wrap">
+        <input type="search" id="q" placeholder="Kaartnaam, of setcode + nummer" enterkeyhint="search">
+        <ul class="ac" id="ac" hidden></ul>
+      </div>
+      <button class="btn" type="submit">Zoek</button>
+    </form>
+    <p class="hint" id="searchHint">Tip: <code>Lightning Bolt</code>, <code>woe 12</code> of een Scryfall-zoekopdracht zoals <code>t:dragon c:r</code>.</p>
+    <div class="grid" id="results"></div>
+    <button class="btn ghost wide" id="moreResults" hidden>Meer resultaten</button>
+  </section>
+
+  <!-- DECKS (decks.js) -->
+  <section class="view" id="view-decks" hidden></section>
+
+  <!-- INSTELLINGEN -->
+  <section class="view" id="view-settings" hidden>
+    <div class="card-box">
+      <h2>Valuta</h2>
+      <label class="row"><input type="radio" name="cur" value="eur" checked> Euro (Cardmarket-trend via Scryfall)</label>
+      <label class="row"><input type="radio" name="cur" value="usd"> Dollar (TCGplayer via Scryfall)</label>
+      <p class="hint">Als er geen prijs in de gekozen valuta is, telt de kaart als € 0 mee en staat er "geen prijs" bij.</p>
+    </div>
+    <div class="card-box">
+      <h2>Back-up</h2>
+      <p class="hint">Je collectie staat op dit apparaat, in de browser. Maak af en toe een back-up, of zet hem zo over naar een ander apparaat.</p>
+      <div class="btnrow">
+        <button class="btn" id="exportJson">Exporteer (JSON)</button>
+        <button class="btn ghost" id="exportCsv">Exporteer (CSV)</button>
+        <button class="btn ghost" id="copyList">Kopieer als lijst</button>
+        <label class="btn ghost">Importeer<input type="file" id="importFile" accept=".json,.csv,application/json,text/csv" hidden></label>
+      </div>
+    </div>
+    <div class="card-box">
+      <h2>Over</h2>
+      <p class="hint">Kaartgegevens, plaatjes en prijzen komen van <a href="https://scryfall.com" target="_blank" rel="noopener">Scryfall</a>. Deze app is niet verbonden aan Wizards of the Coast.</p>
+      <p class="hint" id="storageInfo"></p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs">
+  <button data-view="collection" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="12" height="16" rx="2"/><path d="M8 21h10a2 2 0 0 0 2-2V7"/></svg>Collectie</button>
+  <button data-view="add"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.3-4.3"/></svg>Toevoegen</button>
+  <button data-view="decks"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="11" height="15" rx="2"/><path d="M7 6V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"/></svg>Decks</button>
+  <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Meer</button>
+</nav>
+
+<!-- Dialoog: kaart toevoegen / bewerken -->
+<dialog id="dlg">
+  <form method="dialog" id="dlgForm">
+    <div class="dlg-head">
+      <img id="dlgImg" alt="">
+      <div>
+        <h3 id="dlgName"></h3>
+        <p class="sub" id="dlgSet"></p>
+        <p class="prices" id="dlgPrices"></p>
+        <a id="dlgLink" target="_blank" rel="noopener" class="sub">Bekijk op Scryfall</a>
+      </div>
+    </div>
+    <label>Druk / printing
+      <select id="dlgPrint"></select>
+    </label>
+    <div class="two">
+      <label>Aantal
+        <div class="stepper">
+          <button type="button" data-step="-1" aria-label="Minder">−</button>
+          <input type="number" id="dlgQty" min="1" value="1" inputmode="numeric">
+          <button type="button" data-step="1" aria-label="Meer">+</button>
+        </div>
+      </label>
+      <label>Afwerking
+        <select id="dlgFinish"></select>
+      </label>
+    </div>
+    <div class="two">
+      <label>Conditie
+        <select id="dlgCond">
+          <option value="MT">Mint</option>
+          <option value="NM" selected>Near Mint</option>
+          <option value="EX">Excellent</option>
+          <option value="GD">Good</option>
+          <option value="LP">Light Played</option>
+          <option value="PL">Played</option>
+          <option value="PO">Poor</option>
+        </select>
+      </label>
+      <label>Taal
+        <select id="dlgLang">
+          <option value="en">Engels</option><option value="nl">Nederlands</option><option value="de">Duits</option>
+          <option value="fr">Frans</option><option value="it">Italiaans</option><option value="es">Spaans</option>
+          <option value="pt">Portugees</option><option value="ja">Japans</option><option value="zhs">Chinees (vereenv.)</option>
+          <option value="ko">Koreaans</option><option value="ru">Russisch</option>
+        </select>
+      </label>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn danger" id="dlgDelete" hidden>Verwijder</button>
+      <span class="grow"></span>
+      <button type="button" class="btn ghost" id="dlgCancel">Annuleer</button>
+      <button type="submit" class="btn" id="dlgSave">Toevoegen</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+<script src="decks.js"></script>
+</body>
+</html>

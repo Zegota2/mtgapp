@@ -1,0 +1,17 @@
+{
+  "name": "Mijn MTG-collectie",
+  "short_name": "MTG",
+  "description": "Beheer je Magic: The Gathering collectie, decks en prijzen.",
+  "start_url": "./#collection",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#16131f",
+  "theme_color": "#16131f",
+  "lang": "nl",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
