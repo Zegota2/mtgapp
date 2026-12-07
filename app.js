@@ -464,6 +464,27 @@ async function storageInfo() {
 
 /* ---------- start ---------- */
 render(); storageInfo();
+/* ---------- koppeling voor andere modules (scan.js) ---------- */
+window.mtgCollection = {
+  // Voeg een Scryfall-kaart direct toe; geeft een functie terug die het weer ongedaan maakt.
+  add(c, {qty = 1, finish = 'nonfoil', cond = 'NM', lang = 'en'} = {}) {
+    prices[c.id] = pickPrices(c);
+    let e = col.find(x => x.sid === c.id && x.finish === finish && x.cond === cond && x.lang === lang);
+    if (e) e.qty += qty;
+    else col.push(e = {id: uid(), sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number,
+      rarity: c.rarity, finish, cond, lang, qty, img: img(c, 'small'), imgLarge: img(c, 'normal'), added: Date.now()});
+    persist(); render();
+    return () => { e.qty -= qty; if (e.qty <= 0) col = col.filter(x => x !== e); persist(); render(); };
+  },
+  // Open de gewone toevoeg-dialoog (druk kiezen, aantal, conditie); done(true) als er iets is toegevoegd.
+  openAdd(c, {finish, lang} = {}, done) {
+    const n = col.reduce((s, e) => s + e.qty, 0);
+    openAdd(c);
+    if (lang) $('#dlgLang').value = lang;
+    if (finish && finishesOf(c).includes(finish)) $('#dlgFinish').value = finish;
+    dlg.addEventListener('close', () => done?.(col.reduce((s, e) => s + e.qty, 0) !== n), {once: true});
+  }
+};
 show(location.hash.slice(1) || 'collection');
 const stale = col.some(e => !prices[e.sid] || Date.now() - prices[e.sid].at > 12 * 3600e3);
 if (stale && navigator.onLine) refreshPrices(true);
