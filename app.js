@@ -10,11 +10,18 @@ const FIN = {nonfoil:'Normaal',foil:'Foil',etched:'Etched foil'};
 
 /* ---------- opslag ---------- */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Opslaan mislukt: ' + e.message); } };
-let col = load(KEY_COL, []);
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('Opslaan mislukt: ' + e.message); return false; } };
+/* Plaatjes-URL's zijn af te leiden uit het Scryfall-ID; niet opslaan scheelt ~40% ruimte (nodig voor grote collecties). */
+const imgUrl = (sid, size) => `https://cards.scryfall.io/${size}/front/${sid[0]}/${sid[1]}/${sid}.jpg`;
+const slim = e => { const o = {...e};
+  if (o.sid && o.img?.split('?')[0] === imgUrl(o.sid, 'small')) delete o.img;
+  if (o.sid && o.imgLarge?.split('?')[0] === imgUrl(o.sid, 'normal')) delete o.imgLarge;
+  return o; };
+const hydrate = e => { if (e?.sid && !('img' in e)) { e.img = imgUrl(e.sid, 'small'); e.imgLarge ||= imgUrl(e.sid, 'normal'); } return e; };
+let col = load(KEY_COL, []).map(hydrate);
 let prices = load(KEY_PRICES, {});
 let settings = Object.assign({cur:'eur'}, load(KEY_SET, {}));
-const persist = () => { save(KEY_COL, col); save(KEY_PRICES, prices); window.dispatchEvent(new CustomEvent('mtg:collection')); };
+const persist = () => { const ok = save(KEY_COL, col.map(slim)); save(KEY_PRICES, prices); window.dispatchEvent(new CustomEvent('mtg:collection')); return ok; };
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
 /* ---------- Scryfall met nette rate limit (max ~10/s) ---------- */
@@ -38,8 +45,9 @@ const priceOf = (p, finish, cur = settings.cur) => {
   const v = p[k] ?? (finish === 'etched' ? p[cur + '_foil'] : null);
   return v == null ? null : +v;
 };
-const pickPrices = c => ({eur: c.prices?.eur, eur_foil: c.prices?.eur_foil, usd: c.prices?.usd,
-  usd_foil: c.prices?.usd_foil, usd_etched: c.prices?.usd_etched, at: Date.now()});
+const pickPrices = c => { const p = {at: Date.now()};             // lege prijzen weglaten: scheelt opslag
+  for (const k of ['eur', 'eur_foil', 'usd', 'usd_foil', 'usd_etched']) if (c.prices?.[k] != null) p[k] = c.prices[k];
+  return p; };
 const fmt = v => v == null ? 'geen prijs' : new Intl.NumberFormat('nl-NL', {style:'currency', currency: settings.cur.toUpperCase()}).format(v);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600); }
@@ -404,18 +412,6 @@ $('#copyList').onclick = async () => {
   const text = Object.entries(sum).sort((a, b) => a[0].localeCompare(b[0])).map(([n, k]) => `${k} ${n}`).join('\n');
   try { await navigator.clipboard.writeText(text); toast('Lijst gekopieerd'); } catch { toast('Kopiëren lukte niet'); }
 };
-function parseCsv(text) {
-  const rows = []; let row = [], cell = '', inQ = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQ) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') inQ = false; else cell += ch; }
-    else if (ch === '"') inQ = true; else if (ch === ',') { row.push(cell); cell = ''; }
-    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
-    else cell += ch;
-  }
-  if (cell || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter(r => r.some(c => c.trim()));
-}
 $('#importFile').onchange = async ev => {
   const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
   const text = await file.text();
@@ -423,26 +419,9 @@ $('#importFile').onchange = async ev => {
     let entries = [];
     if (/^\s*[{[]/.test(text)) {
       const j = JSON.parse(text); entries = (Array.isArray(j) ? j : j.collection || []).filter(e => e && e.sid && e.name);
-      entries.forEach(e => { e.id = e.id || uid(); e.qty = Math.max(1, +e.qty || 1); e.finish = FIN[e.finish] ? e.finish : 'nonfoil'; e.cond = COND[e.cond] ? e.cond : 'NM'; e.lang = e.lang || 'en'; e.added = e.added || Date.now(); });
-    } else {
-      const [head, ...rows] = parseCsv(text); const h = head.map(x => x.trim().toLowerCase());
-      const ix = n => h.indexOf(n);
-      if (ix('scryfall_id') < 0) throw new Error('CSV mist kolom scryfall_id');
-      const ids = rows.map(r => r[ix('scryfall_id')]).filter(Boolean);
-      const cards = {};
-      for (let i = 0; i < ids.length; i += 75) {
-        toast(`Kaarten ophalen… ${Math.min(i + 75, ids.length)}/${ids.length}`);
-        const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids.slice(i, i + 75).map(id => ({id}))})});
-        r.data.forEach(c => { cards[c.id] = c; prices[c.id] = pickPrices(c); });
-      }
-      entries = rows.map(r => { const c = cards[r[ix('scryfall_id')]]; if (!c) return null;
-        const fin = (r[ix('foil')] || '').toLowerCase();
-        return {id: uid(), sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number, rarity: c.rarity,
-          finish: fin === 'etched' ? 'etched' : fin && fin !== 'false' && fin !== 'nonfoil' ? 'foil' : 'nonfoil',
-          cond: COND[(r[ix('condition')] || '').toUpperCase()] ? r[ix('condition')].toUpperCase() : 'NM', lang: r[ix('language')] || 'en',
-          qty: Math.max(1, parseInt(r[ix('quantity')]) || 1), img: img(c, 'small'), imgLarge: img(c, 'normal'), added: Date.now()};
-      }).filter(Boolean);
-    }
+      entries.forEach(e => { e.id = e.id || uid(); e.qty = Math.max(1, +e.qty || 1); e.finish = FIN[e.finish] ? e.finish : 'nonfoil'; e.cond = COND[e.cond] ? e.cond : 'NM'; e.lang = e.lang || 'en'; e.added = e.added || Date.now(); hydrate(e); });
+    } else if (window.mtgImport) { window.mtgImport.open(file); return; }    // CSV: import.js (alle bekende formaten)
+    else throw new Error('CSV-import is niet geladen');
     if (!entries.length) throw new Error('geen kaarten gevonden in het bestand');
     const before = col.length;
     entries.forEach(n => { const same = col.find(e => e.sid === n.sid && e.finish === n.finish && e.cond === n.cond && e.lang === n.lang);
@@ -476,6 +455,29 @@ window.mtgCollection = {
     persist(); render();
     return () => { e.qty -= qty; if (e.qty <= 0) col = col.filter(x => x !== e); persist(); render(); };
   },
+  // Veel kaarten tegelijk (import.js): list = [{card, qty, finish, cond, lang}]. replace = collectie eerst leegmaken.
+  // Gooit een fout (en verandert niets) als het niet past in de opslag. Geeft een ongedaan-maak-functie terug.
+  addMany(list, {replace = false} = {}) {
+    const before = col, beforePrices = {...prices}, now = Date.now();
+    const next = replace ? [] : col.map(e => ({...e}));
+    const idx = new Map(next.map(e => [`${e.sid}|${e.finish}|${e.cond}|${e.lang}`, e]));
+    for (const {card: c, qty, finish = 'nonfoil', cond = 'NM', lang = 'en'} of list) {
+      prices[c.id] = pickPrices(c);
+      const k = `${c.id}|${finish}|${cond}|${lang}`, e = idx.get(k);
+      if (e) { e.qty += qty; continue; }
+      const n = {id: uid(), sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number,
+        rarity: c.rarity, finish, cond, lang, qty, img: img(c, 'small'), imgLarge: img(c, 'normal'), added: now};
+      idx.set(k, n); next.push(n);
+    }
+    col = next;
+    if (!persist()) {
+      col = before; prices = beforePrices; persist(); render();
+      throw new Error('Importeren mislukt: niet genoeg opslagruimte in de browser op dit apparaat.');
+    }
+    render();
+    return () => { col = before; persist(); render(); };
+  },
+  count: () => ({rows: col.length, cards: col.reduce((s, e) => s + e.qty, 0)}),
   // Open de gewone toevoeg-dialoog (druk kiezen, aantal, conditie); done(true) als er iets is toegevoegd.
   openAdd(c, {finish, lang} = {}, done) {
     const n = col.reduce((s, e) => s + e.qty, 0);
