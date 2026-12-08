@@ -40,3 +40,17 @@
 .flt-prev code{overflow-wrap:anywhere}
 .flt-foot{display:flex;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
 #fltBtnAdd{display:contents}
+.flt-picked{display:flex;flex-wrap:wrap;gap:6px}
+.flt-picked:empty{display:none}
+.flt-un{font:inherit;font-size:13px;min-height:32px;background:var(--accent);border-color:var(--accent);color:light-dark(#fff,#16131f);cursor:pointer}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.flt-setlist{max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:10px;overscroll-behavior:contain}
+.flt-setlist .sub{margin:10px 12px}
+.flt-set{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 12px;min-height:44px;border-bottom:1px solid var(--line);color:var(--ink);font-size:14px;cursor:pointer}
+.flt-set:last-child{border-bottom:0}
+.flt-set input{width:20px;height:20px;min-height:0;margin:0;accent-color:var(--accent)}
+.flt-set span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.flt-set small{color:var(--mute);font-size:12px;white-space:nowrap}
+.flt-set:has(input:checked){background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.flt-sets .flt-setq{min-height:40px;padding:8px 12px}
+.flt-body fieldset>label{margin-top:4px}
