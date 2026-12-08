@@ -6,7 +6,8 @@ Geen build-stap: gewoon statische bestanden. Draai lokaal met `python -m http.se
 - `index.html`, `style.css`, `app.js`: collectie, zoeken/toevoegen, prijzen, back-up.
 - `decks.js`, `decks.css`: deckbouwer (aparte module).
 - `scan.js`, `scan.css`: kaarten scannen met de camera. Tesseract.js (van jsDelivr, pas geladen bij eerste scan) leest setcode + nummer onderaan en de naam bovenaan; daarna opzoeken bij Scryfall. Voegt toe via `window.mtgCollection` uit `app.js`. Met `?scandebug` in de adresbalk zie je wat er gelezen wordt.
+- `import.js`, `import.css`: collectie importeren uit CSV-exports (Decked Builder, Moxfield, Deckbox, ManaBox, Archidekt, Delver Lens, TCGplayer, Dragon Shield, MTGGoldfish, of elke CSV met kaartnaam). Herkent het formaat aan de kolomnamen, zoekt kaarten op bij Scryfall (Scryfall-ID, multiverse-ID, set+nummer, naam+set, en als laatste alleen naam) met max. 2 verzoeken per seconde, en voegt toe via `window.mtgCollection.addMany`.
 - `sw.js`, `manifest.webmanifest`, `icons/`: installeerbaar op Android/pc, app-schil werkt offline.
 
-Opslag: localStorage op het apparaat (`mtg.collection.v1`, `mtg.prices.v1`, `mtg.settings.v1`). Gebruik Exporteer/Importeer om over te zetten.
+Opslag: localStorage op het apparaat (`mtg.collection.v1`, `mtg.prices.v1`, `mtg.settings.v1`). Gebruik Exporteer/Importeer om over te zetten. Plaatjes-URL's worden niet opgeslagen maar afgeleid uit het Scryfall-ID, zodat ook een collectie van ruim 10.000 regels binnen de opslaglimiet van de browser (~5 MB) past.
 Kaartgegevens en plaatjes: Scryfall. Niet verbonden aan Wizards of the Coast.
