@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="decks.css">
 <link rel="stylesheet" href="scan.css">
+<link rel="stylesheet" href="filters.css">
 </head>
 <body>
 <header class="top">
@@ -58,8 +59,10 @@
         <input type="search" id="q" placeholder="Kaartnaam, of setcode + nummer" enterkeyhint="search">
         <ul class="ac" id="ac" hidden></ul>
       </div>
+      <span id="fltBtnAdd"></span>
       <button class="btn" type="submit">Zoek</button>
     </form>
+    <div id="fltSumAdd"></div>
     <p class="hint" id="searchHint">Tip: <code>Lightning Bolt</code>, <code>woe 12</code> of een Scryfall-zoekopdracht zoals <code>t:dragon c:r</code>.</p>
     <div class="btnrow bulkrow">
       <button class="btn ghost" id="openPrecon" type="button">Precon toevoegen</button>
@@ -201,6 +204,7 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="filters.js"></script>
 <script src="app.js"></script>
 <script src="decks.js"></script>
 <script src="scan.js"></script>

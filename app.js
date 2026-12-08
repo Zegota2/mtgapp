@@ -144,20 +144,38 @@ ac.onclick = ev => { const li = ev.target.closest('li'); if (li) { q.value = li.
 document.addEventListener('click', ev => { if (!ev.target.closest('.ac-wrap')) ac.hidden = true; });
 $('#searchForm').onsubmit = ev => { ev.preventDefault(); ac.hidden = true; search(); };
 
+const F = window.MTGFilters;
+function drawFilterUi() {
+  if (!F) return;
+  $('#fltBtnAdd').innerHTML = F.button('add'); $('#fltSumAdd').innerHTML = F.summary('add');
+  F.bind($('#searchForm'), 'add', () => { drawFilterUi(); search(); }); F.bind($('#fltSumAdd'), 'add', () => { drawFilterUi(); search(); });
+}
+drawFilterUi();
+
+async function getPage(url) { return sf(url); }
 async function search(exactName) {
-  const v = q.value.trim(); if (!v) return;
-  const grid = $('#results'); grid.innerHTML = '<p class="hint">Zoeken…</p>'; $('#moreResults').hidden = true;
+  const v = q.value.trim(), fq = F ? F.query('add') : '', own = F ? F.owned('add') : 'all';
+  const grid = $('#results');
+  if (!v && !fq && own === 'all') { grid.innerHTML = ''; $('#moreResults').hidden = true; return; }
+  grid.innerHTML = '<p class="hint">Zoeken…</p>'; $('#moreResults').hidden = true;
   try {
-    const m = v.match(/^([a-z0-9]{2,6})\s+([0-9]+[a-z★†]*)$/i);
+    const m = !fq && own === 'all' && v.match(/^([a-z0-9]{2,6})\s+([0-9]+[a-z★†]*)$/i);
     if (m) {                                    // setcode + verzamelnummer: direct openen
       const c = await sf(`/cards/${m[1].toLowerCase()}/${encodeURIComponent(m[2])}`);
       grid.innerHTML = ''; resultsCache = [c]; drawResults([c], false); openAdd(c); return;
     }
-    const query = exactName ? `!"${v}"` : v;
-    const r = await sf('/cards/search?unique=prints&order=released&q=' + encodeURIComponent(query + ' game:paper'));
-    resultsCache = r.data; next = r.has_more ? r.next_page : null;
-    drawResults(r.data, false);
-    $('#searchHint').textContent = `${r.total_cards} drukken gevonden. Tik op een kaart om toe te voegen.`;
+    if (!v && !fq) {                            // alleen collectie-filter: Scryfall heeft een zoekterm nodig
+      grid.innerHTML = '<p class="hint">Typ ook een naam of kies een filter (bijvoorbeeld set of type), dan zoek ik daarbinnen.</p>'; return;
+    }
+    const text = exactName ? `!"${v}"` : v;
+    const full = [text, fq, 'game:paper'].filter(Boolean).join(' ');
+    const r = await F.collect('add', getPage, '/cards/search?unique=prints&order=released&q=' + encodeURIComponent(full));
+    resultsCache = r.cards; next = r.next;
+    if (!r.cards.length && !next) throw Object.assign(new Error('Geen kaarten'), {status: 404});
+    drawResults(r.cards, false);
+    $('#searchHint').textContent = own === 'all'
+      ? `${r.raw.total_cards} drukken gevonden. Tik op een kaart om toe te voegen.`
+      : `${r.cards.length}${next ? '+' : ''} drukken ${own === 'own' ? 'uit' : 'niet in'} je collectie. Tik op een kaart om toe te voegen.`;
   } catch (e) {
     grid.innerHTML = `<p class="hint">${e.status === 404 ? 'Geen kaarten gevonden.' : 'Zoeken mislukt: ' + esc(e.message)}</p>`;
   }
@@ -178,7 +196,7 @@ function drawResults(cards, append) {
 $('#results').onclick = ev => { const b = ev.target.closest('.res'); if (b) openAdd(resultsCache.find(c => c.id === b.dataset.id)); };
 $('#moreResults').onclick = async () => {
   if (!next) return;
-  try { const r = await sf(next); next = r.has_more ? r.next_page : null; resultsCache.push(...r.data); drawResults(r.data, true); }
+  try { const r = await F.collect('add', getPage, next); next = r.next; resultsCache.push(...r.cards); drawResults(r.cards, true); }
   catch (e) { toast('Laden mislukt: ' + e.message); }
 };
 
