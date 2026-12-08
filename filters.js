@@ -14,11 +14,17 @@ const RARITIES = [['c','Common'],['u','Uncommon'],['r','Rare'],['m','Mythic']];
 const TYPES = ['Creature','Instant','Sorcery','Artifact','Enchantment','Planeswalker','Land','Battle','Legendary','Basic','Snow','Kindred'];
 const OPS = [['=','='],['<=','≤'],['>=','≥'],['<','<'],['>','>']];
 const CMODES = [['>=','Including'],['=','Exactly'],['<=','At most']];
-const EMPTY = () => ({set:'', c:[], cOp:'>=', id:[], idOp:'<=', prod:[], prodOp:'or', type:'', sub:'', r:[],
+const EMPTY = () => ({sets:[], c:[], cOp:'>=', id:[], idOp:'<=', prod:[], prodOp:'or', types:[], typeOp:'and', sub:'', r:[],
   mvOp:'=', mv:'', powOp:'=', pow:'', touOp:'=', tou:'', own:'all'});
 
 let all = load(K, {});
-const st = ctx => (all[ctx] = Object.assign(EMPTY(), all[ctx]));
+const st = ctx => {
+  const o = all[ctx] || {};
+  if (typeof o.set === 'string') { if (o.set && !o.sets) o.sets = [o.set.toLowerCase()]; delete o.set; }     // v1: one set
+  if (typeof o.type === 'string') { if (o.type && !o.types) o.types = [o.type]; delete o.type; }             // v1: one type
+  return (all[ctx] = Object.assign(EMPTY(), o));
+};
+const anyAll = (parts, op) => parts.length < 2 || op === 'and' ? parts.join(' ') : `(${parts.join(' or ')})`;
 const persist = () => save(K, all);
 
 /* ---------- query ---------- */
@@ -30,14 +36,14 @@ function colorPart(prefix, sel, op) {
 }
 function query(ctx) {
   const s = st(ctx), p = [];
-  if (s.set) p.push('s:' + word(s.set.toLowerCase()));
+  p.push(anyAll(s.sets.map(x => 's:' + word(x.toLowerCase())), 'or'));
   p.push(colorPart('c', s.c, s.cOp), colorPart('id', s.id, s.idOp));
   if (s.prod.length) {
     const ps = s.prod.map(x => 'produces:' + x.toLowerCase());
     p.push(s.prodOp === 'and' || ps.length === 1 ? ps.join(' ') : `(${ps.join(' or ')})`);
   }
-  if (s.type) p.push('t:' + s.type.toLowerCase());
-  s.sub.trim().split(/\s+/).filter(Boolean).forEach(w => p.push('t:' + word(w.toLowerCase())));
+  const ts = [...s.types, ...s.sub.trim().split(/[\s,]+/).filter(Boolean)].map(w => 't:' + word(w.toLowerCase()));
+  p.push(anyAll(ts, s.typeOp));
   if (s.r.length) p.push(s.r.length === 1 ? 'r:' + s.r[0] : `(${s.r.map(r => 'r:' + r).join(' or ')})`);
   for (const [k, q] of [['mv','mv'],['pow','pow'],['tou','tou']])
     if (String(s[k]).trim() !== '' && !isNaN(+s[k])) p.push(q + s[k + 'Op'] + (+s[k]));
@@ -116,15 +122,16 @@ function open(ctx, onApply) {
       <fieldset><legend>Collection</legend>
         <div class="flt-seg">${[['all','Both'],['own','In collection'],['not','Not in collection']].map(([v, l]) =>
           `<label><input type="radio" name="own" value="${v}" ${s.own === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>
-      <label>Set<input name="set" list="fltSets" value="${esc(s.set)}" placeholder="Any set (type a name or code)" autocomplete="off"></label>
-      <datalist id="fltSets"></datalist>
+      <fieldset class="flt-sets"><legend>Set <span class="sub">any of</span></legend>
+        <div class="flt-picked"></div>
+        <input type="search" class="flt-setq" placeholder="Search sets by name or code" autocomplete="off" aria-label="Search sets">
+        <div class="flt-setlist" role="group" aria-label="Sets"><p class="sub">Loading sets…</p></div></fieldset>
       <fieldset><legend>Color ${sel('cOp', CMODES, s.cOp, 'Color mode')}</legend>${chips('c', COLORS, s.c, 'mana')}</fieldset>
       <fieldset><legend>Color identity ${sel('idOp', CMODES, s.idOp, 'Color identity mode')}</legend>${chips('id', COLORS, s.id, 'mana')}</fieldset>
       <fieldset><legend>Produces ${sel('prodOp', [['or','Any of'],['and','All of']], s.prodOp, 'Produces mode')}</legend>${chips('prod', COLORS, s.prod, 'mana')}</fieldset>
-      <div class="two">
-        <label>Type${sel('type', [['', 'Any type'], ...TYPES.map(t => [t, t])], s.type, 'Type')}</label>
-        <label>Subtype / word<input name="sub" value="${esc(s.sub)}" placeholder="e.g. Dragon" autocomplete="off"></label>
-      </div>
+      <fieldset><legend>Type ${sel('typeOp', [['and','And (all of)'],['or','Or (any of)']], s.typeOp, 'Type mode')}</legend>
+        ${chips('types', TYPES.map(t => [t, t]), s.types)}
+        <label>Subtypes / words<input name="sub" value="${esc(s.sub)}" placeholder="e.g. Dragon Angel" autocomplete="off"></label></fieldset>
       <fieldset><legend>Rarity</legend>${chips('r', RARITIES, s.r)}</fieldset>
       <div class="flt-3">${num('mv', s, 'Cost (mana value)')}${num('pow', s, 'Power')}${num('tou', s, 'Toughness')}</div>
       <p class="flt-prev sub"></p>
@@ -132,11 +139,12 @@ function open(ctx, onApply) {
     <div class="flt-foot"><button type="button" class="btn ghost" data-reset>Reset</button><span class="grow"></span><button type="submit" class="btn">Show results</button></div>
   </form>`;
   const f = d.querySelector('form');
+  const picked = new Set(s.sets.map(x => x.toLowerCase()));
   const read = () => {
     const fd = new FormData(f), n = EMPTY();
-    for (const k of ['set','cOp','idOp','prodOp','type','sub','mvOp','mv','powOp','pow','touOp','tou','own']) n[k] = (fd.get(k) ?? '').toString().trim();
-    for (const k of ['c','id','prod','r']) n[k] = fd.getAll(k);
-    const m = n.set.match(/\(([a-z0-9]{2,6})\)\s*$/i); if (m) n.set = m[1];          // "Name (CODE)" from the list
+    for (const k of ['cOp','idOp','prodOp','typeOp','sub','mvOp','mv','powOp','pow','touOp','tou','own']) n[k] = (fd.get(k) ?? '').toString().trim();
+    for (const k of ['c','id','prod','r','types']) n[k] = fd.getAll(k);
+    n.sets = [...picked];
     all[ctx] = n;
   };
   const prev = () => { read(); const q = query(ctx); d.querySelector('.flt-prev').innerHTML = q ? 'Scryfall: <code>' + esc(q) + '</code>' : 'No card filters set.'; };
@@ -144,12 +152,24 @@ function open(ctx, onApply) {
   d.querySelector('[data-close]').onclick = () => d.close();
   d.querySelector('[data-reset]').onclick = () => { all[ctx] = EMPTY(); persist(); open(ctx, onApply); };
   f.onsubmit = e => { e.preventDefault(); read(); persist(); d.close(); curApply?.(); };
-  sets().then(list => {
-    const dl = d.querySelector('#fltSets'); if (!dl) return;
-    dl.innerHTML = list.map(([c, n, y]) => `<option value="${esc(n)} (${esc(c.toUpperCase())})">${esc(y)}</option>`).join('');
-    const inp = f.elements.set; const hit = list.find(x => x[0] === s.set.toLowerCase());
-    if (hit && document.activeElement !== inp) inp.value = `${hit[1]} (${hit[0].toUpperCase()})`;
-  });
+  /* set picker: search box + checkbox list; picked sets stay on top and as removable chips */
+  let setList = [];
+  const box = d.querySelector('.flt-setlist'), sq = d.querySelector('.flt-setq'), pk = d.querySelector('.flt-picked');
+  const nameOf = c => setList.find(x => x[0] === c)?.[1] || c.toUpperCase();
+  const drawPicked = () => { pk.innerHTML = [...picked].map(c => `<button type="button" class="chip flt-un" data-un="${esc(c)}">${esc(nameOf(c))} <b aria-hidden="true">×</b><span class="sr">remove</span></button>`).join(''); };
+  const drawSets = () => {
+    const t = key(sq.value);
+    const hits = setList.filter(([c, n]) => !t || c.includes(t) || key(n).includes(t));
+    const top = hits.filter(x => picked.has(x[0])), rest = hits.filter(x => !picked.has(x[0])).slice(0, t ? 80 : 40);
+    box.innerHTML = [...top, ...rest].map(([c, n, y]) => `<label class="flt-set"><input type="checkbox" value="${esc(c)}" ${picked.has(c) ? 'checked' : ''}><span>${esc(n)}</span><small>${esc(c.toUpperCase())} · ${esc(y)}</small></label>`).join('')
+      || `<p class="sub">${setList.length ? 'No sets match.' : 'Set list unavailable (offline?).'}</p>`;
+  };
+  box.addEventListener('change', e => { const c = e.target.value; e.target.checked ? picked.add(c) : picked.delete(c); drawPicked(); prev(); e.stopPropagation(); });
+  pk.addEventListener('click', e => { const b = e.target.closest('[data-un]'); if (!b) return; picked.delete(b.dataset.un); drawPicked(); drawSets(); prev(); });
+  sq.addEventListener('input', e => { e.stopPropagation(); drawSets(); });
+  sq.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  drawPicked();
+  sets().then(list => { setList = list; drawSets(); drawPicked(); });
   if (!d.open) d.showModal();
 }
 /* bind every filter button / clear link inside rootEl */
