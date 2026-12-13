@@ -207,6 +207,18 @@ async function resolve(items, {signal, onProgress, onWait} = {}) {
   const plan = items.map(it => ({it, steps: strategies(it), i: 0}));
   const total = items.length; let done = 0, requests = 0;
   const finish = p => { done++; };
+  // Scryfall weigert een heel verzoek als één identifier ongeldig is (HTTP 400/422). Noemt de melding de plek, dan
+  // gaat alleen die eruit; anders gaan alle regels uit dit verzoek door naar hun volgende opzoekstap (bv. naam + set).
+  const lookup = async ids => {
+    try { requests++; return (await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids})}, 550, signal, onWait)).data || []; }
+    catch (e) {
+      if (!(e.status >= 400 && e.status < 500 && e.status !== 429)) throw e;
+      const at = +(/index\D{0,3}(\d+)/i.exec(e.message)?.[1] ?? -1);
+      if (ids.length > 1 && at >= 0 && at < ids.length) { rejected.push({id: ids[at], why: e.message}); return lookup(ids.filter((_, i) => i !== at)); }
+      rejected.push({id: ids.length === 1 ? ids[0] : ids.length + ' zoekopdrachten', why: e.message}); return [];
+    }
+  };
+  const rejected = [];
   plan.filter(p => !p.steps.length).forEach(p => { p.miss = true; finish(p); });
   for (let round = 0; ; round++) {
     const open = plan.filter(p => !p.card && !p.miss);
@@ -216,9 +228,8 @@ async function resolve(items, {signal, onProgress, onWait} = {}) {
     const groups = [...byKey.values()];
     for (let b = 0; b < groups.length; b += 75) {
       const batch = groups.slice(b, b + 75), want = new Map(batch.map(g => [g.st.key, g]));
-      const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: batch.map(g => g.st.id)})}, 550, signal, onWait);
-      requests++;
-      for (const c of r.data || []) for (const k of keysOf(c)) {
+      const data = await lookup(batch.map(g => g.st.id));
+      for (const c of data) for (const k of keysOf(c)) {
         const g = want.get(k); if (!g) continue;
         for (const p of g.ps) if (!p.card && (!g.st.check || g.st.check(p.it, c))) { p.card = c; p.approx = !!g.st.approx; finish(p); }
       }
@@ -226,7 +237,10 @@ async function resolve(items, {signal, onProgress, onWait} = {}) {
       onProgress?.(done, total, round, requests);
     }
   }
-  return plan.map(p => p.card ? {...p.it, card: p.card, finish: pickFinish(p.card, p.it.finish), approx: p.approx} : {...p.it, card: null});
+  if (rejected.length) console.warn('Scryfall weigerde deze zoekopdrachten:', rejected);
+  const out = plan.map(p => p.card ? {...p.it, card: p.card, finish: pickFinish(p.card, p.it.finish), approx: p.approx} : {...p.it, card: null});
+  out.rejected = rejected;
+  return out;
 }
 
 /* ---------- scherm ---------- */
@@ -244,6 +258,7 @@ function build() {
   dlg.id = 'imp';
   dlg.innerHTML = `<form method="dialog" class="imp">
     <h3>Collectie importeren</h3>
+    <p class="imp-err" id="impErr" role="alert" hidden></p>
     <div data-step="pick">
       <p class="hint">Kies een CSV-export uit je oude app of van een website. Herkend worden onder meer Decked Builder, Moxfield, Deckbox, ManaBox, Archidekt, Delver Lens, TCGplayer, Dragon Shield, MTGGoldfish en exports van deze app. Elke andere CSV met een kolom voor de kaartnaam werkt meestal ook.</p>
       <label class="imp-drop"><input type="file" id="impFile" accept=".csv,.txt,.tsv,text/csv,text/plain,text/tab-separated-values"><span>Kies CSV-bestand</span></label>
@@ -272,6 +287,12 @@ function build() {
         <select id="impCond"><option value="MT">Mint</option><option value="NM" selected>Near Mint</option><option value="EX">Excellent</option><option value="GD">Good</option><option value="LP">Light Played</option><option value="PL">Played</option><option value="PO">Poor</option></select>
       </label>
     </div>
+    <div data-step="after" hidden>
+      <p id="impAfterSum"></p>
+      <ul class="plist small" id="impAfterList"></ul>
+      <p class="hint">Tip: met <b>Kopieer als lijst</b> kun je ze later toevoegen via <i>Lijst plakken</i>, na de namen of sets te verbeteren. Dit overzicht vind je ook terug onder <i>Meer</i>.</p>
+      <div class="btnrow"><button type="button" class="btn ghost" id="impAfterCopy">Kopieer als lijst</button><button type="button" class="btn ghost" id="impAfterCsv">Download als CSV</button><button type="button" class="btn ghost" id="impUndo" hidden>Import ongedaan maken</button></div>
+    </div>
     <div class="dlg-foot">
       <button type="button" class="btn ghost" id="impBack" hidden>Ander bestand</button>
       <span class="grow"></span>
@@ -289,21 +310,25 @@ function build() {
   $('#impApply', dlg).onclick = apply;
   $('#impMissCopy', dlg).onclick = copyMissing;
   $('#impMissCsv', dlg).onclick = downloadMissing;
+  $('#impAfterCopy', dlg).onclick = copyMissing;
+  $('#impAfterCsv', dlg).onclick = downloadMissing;
   dlg.querySelectorAll('input[name=impMode]').forEach(r => r.onchange = drawNow);
 }
+function showError(msg) { const p = $('#impErr', dlg); p.textContent = msg; p.hidden = !msg; }
 function step(s) {
+  if (s !== 'pick' && s !== 'check') showError('');
   dlg.querySelectorAll('[data-step]').forEach(d => d.hidden = d.dataset.step !== s);
   $('#impBack', dlg).hidden = !(s === 'check' || s === 'done');
   $('#impGo', dlg).hidden = s !== 'check';
   $('#impApply', dlg).hidden = s !== 'done';
-  $('#impClose', dlg).textContent = s === 'busy' ? 'Stoppen' : 'Sluiten';
+  $('#impClose', dlg).textContent = s === 'busy' ? 'Stoppen' : s === 'after' ? 'Klaar' : 'Sluiten';
 }
 async function readFile(file) {
-  fileName = file.name;
+  fileName = file.name; showError('');
   try {
     parsed = parse(decode(await file.arrayBuffer()));
     if (!parsed.items.length) throw new Error('geen kaarten gevonden in het bestand');
-  } catch (e) { toast('Bestand lezen mislukt: ' + e.message); step('pick'); return; }
+  } catch (e) { showError('Bestand lezen mislukt: ' + e.message); step('pick'); return; }
   const {items, format, skipped} = parsed;
   const cards = items.reduce((s, x) => s + x.qty, 0), foil = items.filter(x => x.finish !== 'nonfoil').reduce((s, x) => s + x.qty, 0);
   const rows = new Set(items.map(x => x.line)).size;
@@ -335,7 +360,7 @@ async function run() {
   } catch (e) {
     releaseWake();
     if (e.name === 'AbortError') return;
-    toast('Opzoeken mislukt: ' + e.message); step('check'); return;
+    showError('Opzoeken mislukt: ' + e.message + '. Probeer het opnieuw; wat al gevonden was moet dan opnieuw opgezocht worden.'); step('check'); return;
   }
   releaseWake(); drawDone();
 }
@@ -343,7 +368,9 @@ function drawDone() {
   const ok = results.filter(x => x.card), miss = results.filter(x => !x.card), approx = ok.filter(x => x.approx);
   const n = ok.reduce((s, x) => s + x.qty, 0), value = ok.reduce((s, x) => s + unitPrice(x.card, x.finish) * x.qty, 0);
   $('#impSum', dlg).innerHTML = `<b>${nf(n)} kaarten gevonden</b>, waarde ${esc(money(value))}.` +
-    (miss.length ? `<br>${nf(miss.length)} regels niet gevonden; die worden overgeslagen.` : '<br>Alles is gevonden.');
+    (miss.length ? `<br>${nf(miss.length)} regels niet gevonden; die worden overgeslagen.` : '<br>Alles is gevonden.') +
+    (results.rejected?.length ? `<br><span class="sub">Scryfall weigerde ${nf(results.rejected.length)} keer een zoekopdracht; die kaarten zijn daarna op naam en set geprobeerd. Melding: ${esc(results.rejected[0].why)} (${esc(JSON.stringify(results.rejected[0].id))})</span>` : '');
+  missing = {head: parsed.head, rows: miss};
   $('#impMissBox', dlg).hidden = !miss.length;
   $('#impMissHead', dlg).textContent = `Niet gevonden (${nf(miss.length)})`;
   $('#impMiss', dlg).innerHTML = miss.slice(0, 500).map(x => `<li class="miss"><span>${x.qty}× ${esc(x.name || x.sid || 'mv ' + x.mvid)}</span><span class="d">${esc(x.setCode.toUpperCase() || x.setName)} · regel ${x.line}</span></li>`).join('');
@@ -360,22 +387,48 @@ function drawNow() {
     ? `Let op: je huidige ${nf(c.cards)} kaarten worden vervangen. Direct na het importeren kun je dit nog ongedaan maken.`
     : `Je hebt nu ${nf(c.cards)} kaarten; dezelfde druk, afwerking, conditie en taal worden bij elkaar opgeteld.`;
 }
+/* Overzicht van wat niet gelukt is: na het importeren, en later terug te zien via Meer. */
+const KEY_LAST = 'mtg.import.last.v1';
+let missing = {head: [], rows: []};
+const loadReport = () => { try { return JSON.parse(localStorage.getItem(KEY_LAST)); } catch { return null; } };
+function saveReport(r) { try { localStorage.setItem(KEY_LAST, JSON.stringify(r)); } catch { try { localStorage.setItem(KEY_LAST, JSON.stringify({...r, miss: r.miss.slice(0, 300)})); } catch {} } }
+function drawAfter(r, undo) {
+  missing = {head: r.head, rows: r.miss};
+  const when = new Date(r.at).toLocaleString('nl-NL', {dateStyle: 'medium', timeStyle: 'short'});
+  $('#impAfterSum', dlg).innerHTML = `<b>${nf(r.imported)} kaarten geïmporteerd</b> uit ${esc(r.file)} (${esc(when)}).<br>` +
+    (r.miss.length ? `<b>${nf(r.miss.length)} regels zijn niet gelukt</b>; die staan hieronder en zijn niet toegevoegd.` : 'Alle regels zijn gelukt.');
+  $('#impAfterList', dlg).innerHTML = r.miss.map(x => `<li class="miss"><span>${x.qty}× ${esc(x.name || 'mv ' + (x.mvid || '?'))}${x.finish !== 'nonfoil' ? ' (foil)' : ''}</span><span class="d">${esc((x.setCode || '').toUpperCase() || x.setName || '')}${x.cn ? ' #' + esc(x.cn) : ''} · regel ${x.line}</span></li>`).join('');
+  $('#impAfterList', dlg).hidden = $('#impAfterCopy', dlg).disabled = $('#impAfterCsv', dlg).disabled = !r.miss.length;
+  const u = $('#impUndo', dlg); u.hidden = !undo;
+  u.onclick = () => { undo(); u.hidden = true; $('#impAfterSum', dlg).insertAdjacentHTML('beforeend', '<br><b>De import is ongedaan gemaakt.</b>'); };
+  step('after');
+}
+function openReport() {
+  const r = loadReport(); if (!r) return;
+  if (!dlg) build();
+  if (!dlg.open) dlg.showModal();
+  showError(''); drawAfter(r, null);
+}
 function apply() {
   const cond = $('#impCond', dlg).value, replace = $('input[name=impMode]:checked', dlg).value === 'replace';
   const list = results.filter(x => x.card).map(x => ({card: x.card, qty: x.qty, finish: x.finish, cond: x.cond || cond, lang: x.lang || 'en'}));
   let undo;
   try { undo = window.mtgCollection.addMany(list, {replace}); }
-  catch (e) { toast(e.message); return; }
+  catch (e) { showError(e.message); return; }
   const n = list.reduce((s, x) => s + x.qty, 0);
-  dlg.close(); location.hash = 'collection';
-  undoToast(`${nf(n)} kaarten geïmporteerd`, undo);
+  const miss = results.filter(x => !x.card).map(({qty, name, setCode, setName, cn, finish, line, mvid, raw}) => ({qty, name, setCode, setName, cn, finish, line, mvid, raw}));
+  const r = {at: Date.now(), file: fileName, imported: n, head: parsed.head, miss};
+  saveReport(r); addButtons();
+  location.hash = 'collection';
+  if (miss.length) drawAfter(r, undo);
+  else { dlg.close(); undoToast(`${nf(n)} kaarten geïmporteerd`, undo); }
 }
-const missText = () => results.filter(x => !x.card).map(x => `${x.qty} ${x.name}${x.setCode ? ` (${x.setCode.toUpperCase()})${x.cn ? ' ' + x.cn : ''}` : ''}${x.finish !== 'nonfoil' ? ' *F*' : ''}`).join('\n');
+const missText = () => missing.rows.map(x => `${x.qty} ${x.name}${x.setCode ? ` (${x.setCode.toUpperCase()})${x.cn ? ' ' + x.cn : ''}` : ''}${x.finish !== 'nonfoil' ? ' *F*' : ''}`).join('\n');
 async function copyMissing() { try { await navigator.clipboard.writeText(missText()); toast('Lijst gekopieerd. Plak hem later via Lijst plakken.'); } catch { toast('Kopiëren lukte niet'); } }
 function downloadMissing() {
   const cell = v => /[",\n;]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
-  const lines = new Set(), out = [parsed.head.map(cell).join(',')];
-  results.filter(x => !x.card).forEach(x => { if (!lines.has(x.line)) { lines.add(x.line); out.push(x.raw.map(cell).join(',')); } });
+  const lines = new Set(), out = [missing.head.map(cell).join(',')];
+  missing.rows.filter(x => x.raw).forEach(x => { if (!lines.has(x.line)) { lines.add(x.line); out.push(x.raw.map(cell).join(',')); } });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([out.join('\n')], {type: 'text/csv'})); a.download = 'niet-gevonden.csv';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
@@ -389,7 +442,7 @@ function undoToast(msg, undo) {
 }
 function open(file) {
   if (!dlg) build();
-  parsed = results = null; step('pick');
+  parsed = results = null; step('pick'); showError('');
   if (!dlg.open) dlg.showModal();
   if (file) readFile(file);
 }
@@ -402,10 +455,14 @@ function addButtons() {
     b.onclick = () => open(); row.appendChild(b);
   }
   const box = $('#exportJson')?.closest('.card-box');
-  if (box && !$('#impHint')) {
-    const p = document.createElement('p'); p.className = 'hint'; p.id = 'impHint';
-    p.innerHTML = 'Overstappen van een andere app? <a href="#" id="impLink">Importeer een CSV-export</a> van bijvoorbeeld Decked Builder, Moxfield, Deckbox, ManaBox of Archidekt.';
-    box.appendChild(p); $('#impLink').onclick = ev => { ev.preventDefault(); open(); };
+  if (box) {
+    let p = $('#impHint');
+    if (!p) { p = document.createElement('p'); p.className = 'hint'; p.id = 'impHint'; box.appendChild(p); }
+    const r = loadReport();
+    p.innerHTML = 'Overstappen van een andere app? <a href="#" id="impLink">Importeer een CSV-export</a> van bijvoorbeeld Decked Builder, Moxfield, Deckbox, ManaBox of Archidekt.' +
+      (r ? `<br>Laatste import: ${nf(r.imported)} kaarten${r.miss?.length ? `, ${nf(r.miss.length)} regels niet gelukt` : ''}. <a href="#" id="impReport">Bekijk overzicht</a>` : '');
+    $('#impLink').onclick = ev => { ev.preventDefault(); open(); };
+    if (r) $('#impReport').onclick = ev => { ev.preventDefault(); openReport(); };
   }
 }
 addButtons();
