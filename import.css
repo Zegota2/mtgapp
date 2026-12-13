@@ -18,3 +18,6 @@
 #impInfo,#impSum{line-height:1.45}
 .imp-err{margin:0;padding:10px 12px;border:1px solid var(--danger);border-radius:10px;color:var(--danger);font-size:14px}
 .imp-err[hidden]{display:none}
+.imp-check button{align-items:center;text-align:left}
+.imp-check .why{font-size:12px;color:var(--gold)}
+.imp-check .ok{font-size:12px;color:var(--ok);font-weight:600}

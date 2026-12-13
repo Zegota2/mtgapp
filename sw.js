@@ -1,5 +1,5 @@
 /* Service worker: app-schil offline beschikbaar, Scryfall-plaatjes gecachet, API altijd live. */
-const VERSION = 'mtg-v7';
+const VERSION = 'mtg-v8';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'decks.css', 'decks.js', 'scan.css', 'scan.js', 'import.css', 'import.js', 'filters.css', 'filters.js', 'sync.js', 'sync-config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'https://cdn.jsdelivr.net/npm/mana-font@1.18.0/css/mana.min.css'];
