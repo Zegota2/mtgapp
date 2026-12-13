@@ -231,14 +231,35 @@ async function resolve(items, {signal, onProgress, onWait} = {}) {
       const data = await lookup(batch.map(g => g.st.id));
       for (const c of data) for (const k of keysOf(c)) {
         const g = want.get(k); if (!g) continue;
-        for (const p of g.ps) if (!p.card && (!g.st.check || g.st.check(p.it, c))) { p.card = c; p.approx = !!g.st.approx; finish(p); }
+        for (const p of g.ps) if (!p.card && (!g.st.check || g.st.check(p.it, c))) { p.card = c; p.approx = !!g.st.approx; p.via = g.st.key.split(':')[0]; finish(p); }
       }
       for (const g of batch) for (const p of g.ps) if (!p.card) { p.i++; if (p.i >= p.steps.length) { p.miss = true; finish(p); } }
       onProgress?.(done, total, round, requests);
     }
   }
   if (rejected.length) console.warn('Scryfall weigerde deze zoekopdrachten:', rejected);
-  const out = plan.map(p => p.card ? {...p.it, card: p.card, finish: pickFinish(p.card, p.it.finish), approx: p.approx} : {...p.it, card: null});
+  // Gevonden druk heeft niet de afwerking uit het bestand (bv. normale kaart, maar een druk die alleen foil bestaat)?
+  // Zoek dan een druk met die afwerking: zelfde set als die bekend is, anders de meest recente. Max. 150 opzoekingen.
+  const fixes = new Map();
+  for (const p of plan) if (p.card && pickFinish(p.card, p.it.finish) !== p.it.finish && p.it.name) {
+    const code = p.it.setCode || codeForSetName(p.it.setName) || '';
+    const k = `${fold(front(p.it.name))}|${code}|${p.it.finish}`;
+    (fixes.get(k) || fixes.set(k, {name: front(p.it.name), code, fin: p.it.finish, ps: []}).get(k)).ps.push(p);
+  }
+  let fx = 0;
+  for (const f of [...fixes.values()].slice(0, 150)) {
+    onProgress?.(done, total, 'finish', requests, ++fx, Math.min(fixes.size, 150));
+    const q = `!"${f.name.replace(/"/g, '')}" game:paper is:${f.fin}`;
+    for (const extra of f.code ? [` e:${f.code}`, ''] : ['']) {
+      try {
+        requests++;
+        const r = await sf('/cards/search?unique=prints&order=released&q=' + encodeURIComponent(q + extra), {}, 550, signal, onWait);
+        const c = r.data?.find(x => (x.finishes || []).includes(f.fin));
+        if (c) { f.ps.forEach(p => { p.card = c; p.refined = true; }); break; }
+      } catch (e) { if (e.name === 'AbortError' || !(e.status >= 400 && e.status < 500)) throw e; }
+    }
+  }
+  const out = plan.map(p => p.card ? {...p.it, card: p.card, finish: pickFinish(p.card, p.it.finish), finish0: p.it.finish, approx: p.approx, via: p.via, refined: !!p.refined} : {...p.it, card: null});
   out.rejected = rejected;
   return out;
 }
@@ -289,9 +310,15 @@ function build() {
     </div>
     <div data-step="after" hidden>
       <p id="impAfterSum"></p>
-      <ul class="plist small" id="impAfterList"></ul>
-      <p class="hint">Tip: met <b>Kopieer als lijst</b> kun je ze later toevoegen via <i>Lijst plakken</i>, na de namen of sets te verbeteren. Dit overzicht vind je ook terug onder <i>Meer</i>.</p>
-      <div class="btnrow"><button type="button" class="btn ghost" id="impAfterCopy">Kopieer als lijst</button><button type="button" class="btn ghost" id="impAfterCsv">Download als CSV</button><button type="button" class="btn ghost" id="impUndo" hidden>Import ongedaan maken</button></div>
+      <details id="impAfterMissBox" open><summary id="impAfterMissHead"></summary>
+        <ul class="plist small" id="impAfterList"></ul>
+        <p class="hint">Met <b>Kopieer als lijst</b> kun je ze later toevoegen via <i>Lijst plakken</i>, na de namen of sets te verbeteren.</p>
+        <div class="btnrow"><button type="button" class="btn ghost" id="impAfterCopy">Kopieer als lijst</button><button type="button" class="btn ghost" id="impAfterCsv">Download als CSV</button></div></details>
+      <details id="impCheckBox" open><summary id="impCheckHead"></summary>
+        <p class="hint">Bij deze kaarten kon de app de druk niet zeker bepalen. Tik op een kaart om hem te bekijken en zo nodig een andere druk of afwerking te kiezen.</p>
+        <ul class="plist small imp-check" id="impCheckList"></ul></details>
+      <p class="hint">Dit overzicht vind je later terug onder <i>Meer</i>.</p>
+      <div class="btnrow"><button type="button" class="btn ghost" id="impUndo" hidden>Import ongedaan maken</button></div>
     </div>
     <div class="dlg-foot">
       <button type="button" class="btn ghost" id="impBack" hidden>Ander bestand</button>
@@ -352,7 +379,8 @@ async function run() {
   try {
     results = await resolve(parsed.items, {signal: ctrl.signal,
       onWait: m => waitEl.textContent = m,
-      onProgress: (done, total) => {
+      onProgress: (done, total, round, req, fx, fxTotal) => {
+        if (round === 'finish') { bar.max = fxTotal; bar.value = fx; busy.textContent = `Juiste afwerking (normaal/foil) zoeken… ${nf(fx)} van ${nf(fxTotal)}`; return; }
         bar.value = done; waitEl.textContent = '';
         const left = done > 50 ? Math.round((Date.now() - t0) / done * (total - done) / 1000) : null;
         busy.textContent = `Kaarten opzoeken bij Scryfall… ${nf(done)} van ${nf(total)}` + (left > 5 ? `, nog ongeveer ${left > 90 ? Math.ceil(left / 60) + ' min' : left + ' s'}` : '');
@@ -391,14 +419,34 @@ function drawNow() {
 const KEY_LAST = 'mtg.import.last.v1';
 let missing = {head: [], rows: []};
 const loadReport = () => { try { return JSON.parse(localStorage.getItem(KEY_LAST)); } catch { return null; } };
-function saveReport(r) { try { localStorage.setItem(KEY_LAST, JSON.stringify(r)); } catch { try { localStorage.setItem(KEY_LAST, JSON.stringify({...r, miss: r.miss.slice(0, 300)})); } catch {} } }
+function saveReport(r) { try { localStorage.setItem(KEY_LAST, JSON.stringify(r)); } catch { try { localStorage.setItem(KEY_LAST, JSON.stringify({...r, miss: r.miss.slice(0, 300).map(x => ({...x, raw: undefined})), check: (r.check || []).slice(0, 500)})); } catch {} } }
+const REASON = {n: 'alleen op naam gevonden', ns: 'op naam in deze set gevonden, kan een andere versie zijn', fin: 'afwerking uit het bestand bestaat niet bij deze druk', ref: 'andere druk gekozen vanwege foil/normaal'};
 function drawAfter(r, undo) {
   missing = {head: r.head, rows: r.miss};
+  const check = r.check || [];
   const when = new Date(r.at).toLocaleString('nl-NL', {dateStyle: 'medium', timeStyle: 'short'});
   $('#impAfterSum', dlg).innerHTML = `<b>${nf(r.imported)} kaarten geïmporteerd</b> uit ${esc(r.file)} (${esc(when)}).<br>` +
-    (r.miss.length ? `<b>${nf(r.miss.length)} regels zijn niet gelukt</b>; die staan hieronder en zijn niet toegevoegd.` : 'Alle regels zijn gelukt.');
+    (r.miss.length ? `${nf(r.miss.length)} regels zijn niet gelukt en niet toegevoegd.` : 'Alle regels zijn gelukt.') +
+    (check.length ? ` ${nf(check.length)} kaarten om na te kijken.` : ' Er zijn geen kaarten om na te kijken.');
+  $('#impAfterMissBox', dlg).hidden = !r.miss.length;
+  $('#impAfterMissHead', dlg).textContent = `Niet gelukt (${nf(r.miss.length)})`;
   $('#impAfterList', dlg).innerHTML = r.miss.map(x => `<li class="miss"><span>${x.qty}× ${esc(x.name || 'mv ' + (x.mvid || '?'))}${x.finish !== 'nonfoil' ? ' (foil)' : ''}</span><span class="d">${esc((x.setCode || '').toUpperCase() || x.setName || '')}${x.cn ? ' #' + esc(x.cn) : ''} · regel ${x.line}</span></li>`).join('');
-  $('#impAfterList', dlg).hidden = $('#impAfterCopy', dlg).disabled = $('#impAfterCsv', dlg).disabled = !r.miss.length;
+  $('#impCheckBox', dlg).hidden = !check.length;
+  $('#impCheckHead', dlg).textContent = `Nakijken (${nf(check.length)})`;
+  $('#impCheckList', dlg).innerHTML = check.map((x, i) => `<li><button type="button" data-i="${i}">
+      <span><b>${x.qty}× ${esc(x.cardName)}</b>${x.checked ? ' <span class="ok">✓ bekeken</span>' : ''}<br>
+        <span class="d">Bestand: ${esc((x.setCode || '').toUpperCase() || x.setName || 'geen set')}${x.cn ? ' #' + esc(x.cn) : ''}${x.want !== 'nonfoil' ? ' · foil' : ''}</span><br>
+        <span class="d">Nu: ${esc(x.set.toUpperCase())} #${esc(x.found)} · ${x.finish === 'nonfoil' ? 'normaal' : esc(x.finish)}</span><br>
+        <span class="why">${esc(REASON[x.why] || '')}</span></span><span class="d">›</span></button></li>`).join('');
+  $('#impCheckList', dlg).onclick = ev => {
+    const b = ev.target.closest('button[data-i]'); if (!b) return;
+    const x = check[+b.dataset.i];
+    const ok = window.mtgCollection.edit?.({sid: x.sid, finish: x.finish, cond: x.cond, lang: x.lang}, (changed, e) => {
+      x.checked = true; if (changed && e) Object.assign(x, {sid: e.sid, set: e.set, found: e.cn, finish: e.finish, cond: e.cond, lang: e.lang});
+      saveReport(r); drawAfter(r, $('#impUndo', dlg).hidden ? null : undo);
+    });
+    if (!ok) toast('Deze kaart staat niet meer zo in je collectie (al aangepast of verwijderd).');
+  };
   const u = $('#impUndo', dlg); u.hidden = !undo;
   u.onclick = () => { undo(); u.hidden = true; $('#impAfterSum', dlg).insertAdjacentHTML('beforeend', '<br><b>De import is ongedaan gemaakt.</b>'); };
   step('after');
@@ -417,11 +465,15 @@ function apply() {
   catch (e) { showError(e.message); return; }
   const n = list.reduce((s, x) => s + x.qty, 0);
   const miss = results.filter(x => !x.card).map(({qty, name, setCode, setName, cn, finish, line, mvid, raw}) => ({qty, name, setCode, setName, cn, finish, line, mvid, raw}));
-  const r = {at: Date.now(), file: fileName, imported: n, head: parsed.head, miss};
+  const check = results.filter(x => x.card && (x.approx || x.via === 'ns' || x.refined || x.finish !== x.finish0)).map(x => ({
+    qty: x.qty, cardName: x.card.name, setCode: x.setCode, setName: x.setName, cn: x.cn, want: x.finish0, line: x.line,
+    sid: x.card.id, set: x.card.set, found: x.card.collector_number, finish: x.finish, cond: x.cond || cond, lang: x.lang || 'en',
+    why: x.approx ? 'n' : x.finish !== x.finish0 ? 'fin' : x.refined ? 'ref' : 'ns'}))
+    .sort((a, b) => 'n fin ref ns'.indexOf(a.why) - 'n fin ref ns'.indexOf(b.why) || a.line - b.line).slice(0, 1000);
+  const r = {at: Date.now(), file: fileName, imported: n, head: parsed.head, miss, check};
   saveReport(r); addButtons();
   location.hash = 'collection';
-  if (miss.length) drawAfter(r, undo);
-  else { dlg.close(); undoToast(`${nf(n)} kaarten geïmporteerd`, undo); }
+  drawAfter(r, undo);
 }
 const missText = () => missing.rows.map(x => `${x.qty} ${x.name}${x.setCode ? ` (${x.setCode.toUpperCase()})${x.cn ? ' ' + x.cn : ''}` : ''}${x.finish !== 'nonfoil' ? ' *F*' : ''}`).join('\n');
 async function copyMissing() { try { await navigator.clipboard.writeText(missText()); toast('Lijst gekopieerd. Plak hem later via Lijst plakken.'); } catch { toast('Kopiëren lukte niet'); } }
@@ -460,7 +512,7 @@ function addButtons() {
     if (!p) { p = document.createElement('p'); p.className = 'hint'; p.id = 'impHint'; box.appendChild(p); }
     const r = loadReport();
     p.innerHTML = 'Overstappen van een andere app? <a href="#" id="impLink">Importeer een CSV-export</a> van bijvoorbeeld Decked Builder, Moxfield, Deckbox, ManaBox of Archidekt.' +
-      (r ? `<br>Laatste import: ${nf(r.imported)} kaarten${r.miss?.length ? `, ${nf(r.miss.length)} regels niet gelukt` : ''}. <a href="#" id="impReport">Bekijk overzicht</a>` : '');
+      (r ? `<br>Laatste import: ${nf(r.imported)} kaarten${r.miss?.length ? `, ${nf(r.miss.length)} niet gelukt` : ''}${r.check?.length ? `, ${nf(r.check.length)} om na te kijken` : ''}. <a href="#" id="impReport">Bekijk overzicht</a>` : '');
     $('#impLink').onclick = ev => { ev.preventDefault(); open(); };
     if (r) $('#impReport').onclick = ev => { ev.preventDefault(); openReport(); };
   }

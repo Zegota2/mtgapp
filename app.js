@@ -223,6 +223,8 @@ function fillDialog(c) {
   const cur = $('#dlgFinish').value;
   $('#dlgFinish').innerHTML = finishesOf(c).map(f => `<option value="${f}">${FIN[f]}</option>`).join('');
   if (finishesOf(c).includes(cur)) $('#dlgFinish').value = cur;
+  const fh = $('#dlgFinishHint'), fs = finishesOf(c);              // druk zonder normale versie: uitleggen hoe je dat oplost
+  if (fh) { fh.hidden = fs.includes('nonfoil'); fh.textContent = `Deze druk bestaat alleen als ${fs.map(f => FIN[f].toLowerCase()).join(' of ')}. Is jouw kaart niet foil, kies dan bij Druk / printing een andere versie.`; }
 }
 async function loadPrints(c) {
   const sel = $('#dlgPrint');
@@ -251,7 +253,7 @@ async function openEdit(e) {
   dlgEntry = e;
   $('#dlgQty').value = e.qty; $('#dlgCond').value = e.cond; $('#dlgLang').value = e.lang;
   const stub = {id: e.sid, oracle_id: e.oid, name: e.name, set: e.set, set_name: e.setName, collector_number: e.cn,
-    rarity: e.rarity || '', finishes: [e.finish], image_uris: {normal: e.imgLarge || e.img}, prices: prices[e.sid] || {}};
+    rarity: e.rarity || '', finishes: ['nonfoil', 'foil', 'etched'], image_uris: {normal: e.imgLarge || e.img}, prices: prices[e.sid] || {}};
   fillDialog(stub); $('#dlgFinish').value = e.finish;
   $('#dlgSave').textContent = 'Opslaan'; $('#dlgDelete').hidden = false;
   dlg.showModal();
@@ -496,6 +498,16 @@ window.mtgCollection = {
     return () => { col = before; persist(); render(); };
   },
   count: () => ({rows: col.length, cards: col.reduce((s, e) => s + e.qty, 0)}),
+  // Open de bewerk-dialoog voor een regel uit de collectie (import.js: nakijken). done(true) als er iets veranderd is.
+  edit({sid, finish, cond, lang}, done) {
+    const e = col.find(x => x.sid === sid && (!finish || x.finish === finish) && (!cond || x.cond === cond) && (!lang || x.lang === lang))
+      || col.find(x => x.sid === sid);
+    if (!e) return false;
+    const was = JSON.stringify(e);
+    openEdit(e);
+    dlg.addEventListener('close', () => done?.(!col.includes(e) || JSON.stringify(e) !== was, e), {once: true});
+    return true;
+  },
   // Open de gewone toevoeg-dialoog (druk kiezen, aantal, conditie); done(true) als er iets is toegevoegd.
   openAdd(c, {finish, lang} = {}, done) {
     const n = col.reduce((s, e) => s + e.qty, 0);
