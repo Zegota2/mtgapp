@@ -5,7 +5,7 @@
             de beveiliging zit in de regels van de tabel (zie SUPABASE.md).
    google:  zet op true zodra inloggen met Google in Supabase is aangezet. */
 window.MTG_SYNC = {
-  url: '',
-  anonKey: '',
+  url: 'https://khhwtxmzbejodkauidxq.supabase.co',
+  anonKey: 'sb_publishable_qU3_Frd-YGJxMV8PZo9qTQ_id0F2f8C',
   google: false,
 };
