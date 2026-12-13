@@ -16,3 +16,5 @@
 .imp-mode legend{font-size:13px;color:var(--mute);padding:0 4px}
 .imp-mode .row{display:flex;font-size:15px;color:var(--ink)}
 #impInfo,#impSum{line-height:1.45}
+.imp-err{margin:0;padding:10px 12px;border:1px solid var(--danger);border-radius:10px;color:var(--danger);font-size:14px}
+.imp-err[hidden]{display:none}
