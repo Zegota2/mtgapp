@@ -284,18 +284,18 @@ function listHtml(d, a) {
 }
 function searchHtml(d) {
   const f = FORMATS[d.format];
-  return `<form id="dkSearch"><input type="search" id="dkQ" placeholder="Kaartnaam of Scryfall-zoekopdracht" enterkeyhint="search" value="${esc(lastQuery)}" autocomplete="off"><button class="btn" type="submit">Zoek</button></form>
+  return `<form id="dkSearch"><input type="search" id="dkQ" placeholder="Kaartnaam of Scryfall-zoekopdracht" enterkeyhint="search" value="${esc(lastQuery)}" autocomplete="off">${window.MTGFilters ? MTGFilters.button('deck') : ''}<button class="btn" type="submit">Zoek</button></form>
+  ${window.MTGFilters ? MTGFilters.summary('deck') : ''}
   <div class="opts">
     ${f.free ? '' : `<label><input type="checkbox" id="dkLegal" ${d.optLegal !== false ? 'checked' : ''}> Alleen legaal in ${esc(f.label)}</label>`}
     ${f.cmdr ? `<label><input type="checkbox" id="dkCi" ${d.optCi !== false ? 'checked' : ''}> Binnen kleuren van commander</label>` : ''}
-    <label><input type="checkbox" id="dkOwn" ${d.optOwn ? 'checked' : ''}> Alleen uit mijn collectie</label>
   </div>
   <p class="dk-note">Voorbeelden: <code>t:creature c:g mv&lt;=2</code>, <code>o:"draw a card" c:u</code>, <code>t:land id:wu</code>.</p>
   <div class="dk-res" id="dkRes">${resultsHtml(d)}</div>
   ${nextPage ? '<button class="btn ghost wide" id="dkMore">Meer resultaten</button>' : ''}`;
 }
 function resultsHtml(d) {
-  if (!results.length) return lastQuery ? '<p class="dk-note">Geen kaarten gevonden.</p>' : '';
+  if (!results.length) return lastQuery || hasFilters() ? `<p class="dk-note">${nextPage ? 'Nog niets gevonden, kijk verder met Meer resultaten.' : 'Geen kaarten gevonden.'}</p>` : '';
   const inDeck = {}; for (const e of d.cards) inDeck[key(e.n)] = (inDeck[key(e.n)] || 0) + e.q;
   const sideOk = !FORMATS[d.format].noSide;
   return results.map(c => {
@@ -351,8 +351,9 @@ function bind(d) {
   });
   const form = $('#dkSearch', root);
   if (form) form.onsubmit = e => { e.preventDefault(); search($('#dkQ', root).value); };
-  const opt = (id, k) => { const el = $(id, root); if (el) el.onchange = () => { d[k] = el.checked; persist(); if (lastQuery) search(lastQuery); }; };
-  opt('#dkLegal', 'optLegal'); opt('#dkCi', 'optCi'); opt('#dkOwn', 'optOwn');
+  const opt = (id, k) => { const el = $(id, root); if (el) el.onchange = () => { d[k] = el.checked; persist(); if (lastQuery || hasFilters()) search(lastQuery); }; };
+  opt('#dkLegal', 'optLegal'); opt('#dkCi', 'optCi');
+  if (window.MTGFilters) MTGFilters.bind(body, 'deck', () => search($('#dkQ', root)?.value ?? lastQuery));
   $('#dkMore', root)?.addEventListener('click', () => search(lastQuery, true));
   body.querySelectorAll('.dk-card').forEach(el => {
     el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { setQty(el.dataset.n, b.dataset.add, 1); toast(`${el.dataset.n} toegevoegd`); });
@@ -364,11 +365,18 @@ function bind(d) {
 
 /* ---------- zoeken ---------- */
 let searching = 0;
+const hasFilters = () => !!window.MTGFilters?.query('deck');
+async function getPage(url) {
+  if (!url.startsWith('http')) return sf(url);
+  const w = lastCall + 110 - Date.now(); if (w > 0) await sleep(w); lastCall = Date.now();
+  return (await fetch(url)).json();
+}
 async function search(q, more) {
   const d = deck(); q = q.trim(); lastQuery = q;
-  if (!q) { results = []; nextPage = null; render(); return; }
+  const F = window.MTGFilters, fq = F ? F.query('deck') : '';
+  if (!q && !fq) { results = []; nextPage = null; render(); if (F && F.owned('deck') !== 'all') toast('Typ ook een naam of kies een filter'); return; }
   const f = FORMATS[d.format];
-  let full = q;
+  let full = [q, fq].filter(Boolean).join(' ');
   if (!f.free && d.optLegal !== false) full += ` legal:${d.format}`;
   if (f.cmdr && d.optCi !== false) {
     const ci = [...new Set(d.cards.filter(e => e.z === 'cmdr').flatMap(e => card(e.n)?.ci || []))];
@@ -376,16 +384,14 @@ async function search(q, more) {
   }
   const my = ++searching;
   try {
-    const j = more && nextPage ? await (async () => { const w = lastCall + 110 - Date.now(); if (w > 0) await sleep(w); lastCall = Date.now(); return (await fetch(nextPage)).json(); })()
-      : await sf('/cards/search?' + new URLSearchParams({q: full, unique: 'cards', order: 'name'}));
+    const start = more && nextPage ? nextPage : '/cards/search?' + new URLSearchParams({q: full, unique: 'cards', order: 'name'});
+    const r = F ? await F.collect('deck', getPage, start) : await getPage(start).then(j => ({cards: j.data || [], next: j.has_more ? j.next_page : null, raw: j}));
     if (my !== searching) return;
-    let list = (j.data || []);
-    remember(list);
-    list = list.map(c => card(c.name));
-    if (d.optOwn) { const o = owned(); list = list.filter(c => o.of(c.name) > 0); }
+    remember(r.cards);
+    const list = r.cards.map(c => card(c.name));
     results = more ? results.concat(list) : list;
-    nextPage = j.has_more ? j.next_page : null;
-    if (j.object === 'error' && !more) results = [];
+    nextPage = r.next;
+    if (r.raw?.object === 'error' && !more) results = [];
     render();
     if (!more) $('#dkQ', root)?.blur();
   } catch (e) { toast(e.message || 'Zoeken mislukt'); }
