@@ -86,7 +86,7 @@ function render() {
   $('#countLine').textContent = `${count} ${count === 1 ? 'kaart' : 'kaarten'}, ${col.length} ${col.length === 1 ? 'regel' : 'regels'}`;
   $('#priceAge').textContent = col.length ? ago(oldest === Infinity ? 0 : oldest) : '';
   let list = rows.filter(r => !f || (r.e.name + ' ' + r.e.setName + ' ' + r.e.set).toLowerCase().includes(f));
-  const by = {value: (a, b) => (b.sum ?? -1) - (a.sum ?? -1), name: (a, b) => a.e.name.localeCompare(b.e.name),
+  const by = {value: (a, b) => (b.sum ?? -1) - (a.sum ?? -1), unit: (a, b) => (b.unit ?? -1) - (a.unit ?? -1) || (b.sum ?? -1) - (a.sum ?? -1), name: (a, b) => a.e.name.localeCompare(b.e.name),
     added: (a, b) => b.e.added - a.e.added, set: (a, b) => a.e.setName.localeCompare(b.e.setName) || (parseInt(a.e.cn) - parseInt(b.e.cn))};
   list.sort(by[sort]);
   $('#colEmpty').hidden = col.length > 0;
@@ -462,7 +462,35 @@ async function storageInfo() {
 }
 
 /* ---------- start ---------- */
-render(); storageInfo();
+/* ---------- versie: geladen versie tonen en kijken of er een nieuwere live staat ---------- */
+async function versionInfo() {
+  const el = $('#versionInfo'), v = self.MTG_VERSION || {};
+  const d = s => s ? new Date(s).toLocaleString('nl-NL', {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'}) : '';
+  el.textContent = `Versie ${v.nr ?? '?'} (${v.datum ?? '?'})`;
+  try {
+    const r = await fetch('version.js', {cache: 'no-store'});
+    const live = +(/nr:\s*(\d+)/.exec(await r.text()) || [])[1];
+    const pub = r.headers.get('last-modified');
+    if (pub) el.textContent += ` · gepubliceerd ${d(pub)}`;
+    if (live > v.nr) {
+      el.append(' · ');
+      const b = document.createElement('button');
+      b.className = 'btn'; b.textContent = `Versie ${live} staat klaar, herladen`;
+      b.onclick = async () => {                                     // browsercache omzeilen, zodat echt alles nieuw binnenkomt
+        b.disabled = true; b.textContent = 'Bezig...';
+        const urls = ['./', ...[...document.querySelectorAll('script[src], link[rel=stylesheet]')].map(n => n.src || n.href).filter(u => u.startsWith(location.origin))];
+        await Promise.allSettled(urls.map(u => fetch(u, {cache: 'reload'})));
+        await (await navigator.serviceWorker?.getRegistration())?.update().catch(() => {});
+        location.reload();
+      };
+      el.append(b);
+      if (!versionInfo.told) toast(`Nieuwe versie ${live} beschikbaar, zie Meer`);
+      versionInfo.told = true;
+    }
+  } catch {}
+}
+window.addEventListener('mtg:view', e => { if (e.detail === 'settings') versionInfo(); });
+render(); storageInfo(); versionInfo();
 /* ---------- koppeling voor andere modules (scan.js) ---------- */
 window.mtgCollection = {
   // Voeg een Scryfall-kaart direct toe; geeft een functie terug die het weer ongedaan maakt.

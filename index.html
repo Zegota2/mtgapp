@@ -37,7 +37,8 @@
     <div class="toolbar">
       <input type="search" id="colFilter" placeholder="Zoek in je collectie" autocomplete="off">
       <select id="colSort" aria-label="Sorteren">
-        <option value="value">Waarde</option>
+        <option value="value">Waarde (totaal)</option>
+        <option value="unit">Waarde per stuk</option>
         <option value="name">Naam</option>
         <option value="added">Nieuwste</option>
         <option value="set">Set</option>
@@ -98,6 +99,7 @@
       <h2>Over</h2>
       <p class="hint">Kaartgegevens, plaatjes en prijzen komen van <a href="https://scryfall.com" target="_blank" rel="noopener">Scryfall</a>. Deze app is niet verbonden aan Wizards of the Coast.</p>
       <p class="hint" id="storageInfo"></p>
+      <p class="hint" id="versionInfo"></p>
     </div>
   </section>
 </main>
@@ -206,6 +208,7 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="version.js"></script>
 <script src="sync-config.js"></script>
 <script src="sync.js"></script>
 <script src="filters.js"></script>
