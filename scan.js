@@ -143,7 +143,10 @@ function crop(src, sw, sh, box, region, targetW) {
   cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
   const g = cv.getContext('2d', {willReadFrequently: true});
   g.imageSmoothingQuality = 'high';
-  g.drawImage(src, Math.max(0, sx), Math.max(0, sy), Math.min(w, sw - sx), Math.min(h, sh - sy), 0, 0, cv.width, cv.height);
+  // Deel buiten het beeld: alleen het zichtbare stuk tekenen, op de juiste plek (rest blijft wit).
+  const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy), cx1 = Math.min(sw, sx + w), cy1 = Math.min(sh, sy + h);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  if (cx1 > cx0 && cy1 > cy0) g.drawImage(src, cx0, cy0, cx1 - cx0, cy1 - cy0, (cx0 - sx) * scale, (cy0 - sy) * scale, (cx1 - cx0) * scale, (cy1 - cy0) * scale);
   const d = g.getImageData(0, 0, cv.width, cv.height), p = d.data, hist = new Uint32Array(256);
   let sum = 0;
   for (let i = 0; i < p.length; i += 4) { const v = (p[i] * 299 + p[i + 1] * 587 + p[i + 2] * 114) / 1000 | 0; p[i] = v; hist[v]++; sum += v; }
@@ -165,6 +168,97 @@ async function ocr(canvas, psm) {
   await w.setParameters({tessedit_pageseg_mode: psm});
   const r = await w.recognize(canvas);
   return r.data.text || '';
+}
+
+/* ---------- kaart zoeken in het beeld (randdetectie) ----------
+ * Zoekt rond het kader (met ruime marge) naar een rechthoek met kaartverhouding: de vier randen van de kaart
+ * tegen de tafel. Zo hoeft de kaart niet precies in het kader te liggen: de stroken voor de tekstherkenning
+ * worden uit de gevonden kaart gesneden. Geeft {x,y,w,h} in beeldpixels, of null als er niets duidelijks is.
+ */
+const DET_H = 320, CLIP = 48;
+function detectCard(src, sw, sh, guide) {
+  const mx = guide.w * 0.35, my = guide.h * 0.22;
+  const ax = Math.max(0, guide.x - mx), ay = Math.max(0, guide.y - my);
+  const aw = Math.min(sw, guide.x + guide.w + mx) - ax, ah = Math.min(sh, guide.y + guide.h + my) - ay;
+  if (aw < 40 || ah < 40) return null;
+  const s = DET_H / ah, W = Math.max(8, Math.round(aw * s)), H = DET_H;
+  const cv = detectCard.cv ||= document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d', {willReadFrequently: true});
+  g.drawImage(src, ax, ay, aw, ah, 0, 0, W, H);
+  const p = g.getImageData(0, 0, W, H).data, gray = new Uint8Array(W * H);
+  for (let i = 0, j = 0; j < gray.length; i += 4, j++) gray[j] = (p[i] * 299 + p[i + 1] * 587 + p[i + 2] * 114) / 1000;
+  // Randsterkte per pixel, alleen in de eigen richting, afgekapt: een lange rechte rand wint van drukke plaatjes.
+  const ex = new Uint8Array(W * H), ey = new Uint8Array(W * H), colP = new Float32Array(W), rowP = new Float32Array(H);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const i = y * W + x;
+    const gx = Math.abs(gray[i + 1 - W] + 2 * gray[i + 1] + gray[i + 1 + W] - gray[i - 1 - W] - 2 * gray[i - 1] - gray[i - 1 + W]) / 4;
+    const gy = Math.abs(gray[i + W - 1] + 2 * gray[i + W] + gray[i + W + 1] - gray[i - W - 1] - 2 * gray[i - W] - gray[i - W + 1]) / 4;
+    if (gx > gy * 1.2) { ex[i] = Math.min(CLIP, gx); colP[x] += ex[i]; }
+    else if (gy > gx * 1.2) { ey[i] = Math.min(CLIP, gy); rowP[y] += ey[i]; }
+  }
+  // Kandidaten: de sterkste pieken in elke helft.
+  const peaks = (prof, lo, hi) => {
+    const out = [];
+    for (let i = Math.max(2, Math.round(lo)); i < Math.min(prof.length - 2, hi); i++) {
+      const v = prof[i - 1] + 2 * prof[i] + prof[i + 1];
+      if (v >= prof[i - 2] + 2 * prof[i - 1] + prof[i] && v > prof[i] + 2 * prof[i + 1] + prof[i + 2]) out.push({i, v});
+    }
+    return out.sort((a, b) => b.v - a.v).slice(0, 6).map(o => o.i);
+  };
+  const Ls = peaks(colP, 0, W * 0.5), Rs = peaks(colP, W * 0.5, W), Ts = peaks(rowP, 0, H * 0.5), Bs = peaks(rowP, H * 0.5, H);
+  // Hoeveel van een lijnstuk is echt rand? (0..1; per rij/kolom het beste binnen ±5 px, voor licht scheve kaarten)
+  const vSup = (x, y0, y1) => { let t = 0; for (let y = y0; y < y1; y++) { let m = 0; for (let d = -5; d <= 5; d++) { const xx = x + d; if (xx > 0 && xx < W - 1 && ex[y * W + xx] > m) m = ex[y * W + xx]; } t += m; } return t / CLIP / Math.max(1, y1 - y0); };
+  const hSup = (y, x0, x1) => { let t = 0; for (let x = x0; x < x1; x++) { let m = 0; for (let d = -5; d <= 5; d++) { const yy = y + d; if (yy > 0 && yy < H - 1 && ey[yy * W + x] > m) m = ey[yy * W + x]; } t += m; } return t / CLIP / Math.max(1, x1 - x0); };
+  const minH = guide.h * s * 0.5;
+  const all = [];
+  for (const t of Ts) for (const b of Bs) {
+    const h = b - t; if (h < minH) continue;
+    for (const l of Ls) for (const r of Rs) {
+      const w = r - l, dev = Math.abs(w / h / CARD_AR - 1);
+      if (dev > 0.14) continue;
+      const pad = 0.12;                                          // hoeken niet meetellen (afgerond)
+      const sl = vSup(l, t + h * pad | 0, b - h * pad | 0), sr = vSup(r, t + h * pad | 0, b - h * pad | 0);
+      const st = hSup(t, l + w * pad | 0, r - w * pad | 0), sb = hSup(b, l + w * pad | 0, r - w * pad | 0);
+      const mn = Math.min(sl, sr, st, sb);
+      if (mn < 0.22) continue;
+      const score = (sl + sr + st + sb) / 4 * (1 - dev * 2) * (0.7 + 0.3 * h / H);     // voorkeur voor de buitenste rechthoek
+      all.push({score, l, r, t, b, dev});
+    }
+  }
+  let best = all.reduce((a, c) => !a || c.score > a.score ? c : a, null);
+  if (!best || best.score < 0.32) return null;
+  // Rand van de kaart en binnenkader liggen vlak bij elkaar en lijken op elkaar: neem de buitenste die er goed genoeg uitziet.
+  for (const c of all) if (c.score >= best.score * 0.8 && c.l <= best.l && c.r >= best.r && c.t <= best.t && c.b >= best.b &&
+    (c.r - c.l) * (c.b - c.t) > (best.r - best.l) * (best.b - best.t) && c.dev < 0.08 &&
+    (c.r - c.l) < (best.r - best.l) * 1.15 && (c.b - c.t) < (best.b - best.t) * 1.15) best = c;
+  let {l, r, t, b} = best;
+  // Zwarte rand op een donkere tafel is onzichtbaar: dan is de binnenrand (het gekleurde kader) gevonden.
+  // Herkenbaar aan een donkere, egale band er direct omheen en een lichtere band erbinnen: dan oprekken tot de kaartrand.
+  const band = (out) => {
+    const w = r - l, h = b - t, dx = Math.max(2, w * 0.045 | 0), dy = Math.max(2, h * 0.033 | 0);
+    let n = 0, sum = 0, sq = 0;
+    const add = (x, y) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const v = gray[y * W + x]; n++; sum += v; sq += v * v; };
+    for (let y = t + dy; y < b - dy; y += 2) for (let k = 2; k < dx; k++) { add(out ? l - k : l + k, y); add(out ? r + k : r - k, y); }
+    for (let x = l + dx; x < r - dx; x += 2) for (let k = 2; k < dy; k++) { add(x, out ? t - k : t + k); add(x, out ? b + k : b - k); }
+    const m = sum / Math.max(1, n); return {m, sd: Math.sqrt(Math.max(0, sq / Math.max(1, n) - m * m)), n};
+  };
+  const o = band(true), i = band(false), whiteBorder = i.m > 170 && i.sd < 15;
+  const grown = o.n > 20 && o.m < 70 && o.sd < 28 && i.m > o.m + 30 && !whiteBorder;
+  const box = {x: ax + l / s, y: ay + t / s, w: (r - l) / s, h: (b - t) / s, score: best.score, grown};
+  return grown ? {...growFrame(box), raw: box} : box;
+}
+// Van binnenkader naar kaartrand (moderne kaarten: zijranden ~4,5%, boven ~3,3%, onder ~7,5% met de setregel erin).
+function growFrame(b) {
+  const w = b.w / 0.91, h = b.h / 0.892;
+  return {...b, x: b.x - w * 0.045, y: b.y - h * 0.033, w, h};
+}
+
+// Als er geen kaart gevonden wordt: elke poging een iets ander stuk rond het kader proberen.
+const VARIANTS = [[1, 0, 0], [0.9, 0, 0], [1, 0, -0.04], [1, 0, 0.04], [0.8, 0, 0], [1.08, 0, 0], [0.9, -0.05, 0], [0.9, 0.05, 0]];
+function variantBox(g, k) {
+  const [sc, dx, dy] = VARIANTS[k % VARIANTS.length], w = g.w * sc, h = g.h * sc;
+  return {x: g.x + (g.w - w) / 2 + dx * g.w, y: g.y + (g.h - h) / 2 + dy * g.h, w, h};
 }
 
 /* ---------- herkennen: één frame -> kaart (of null) ---------- */
@@ -224,6 +318,7 @@ function build() {
     <div class="sc-cam">
       <video playsinline muted></video>
       <div class="sc-frame"><span class="sc-l sc-name">naam</span><span class="sc-l sc-info">set + nummer</span></div>
+      <div class="sc-det" hidden></div>
       <div class="sc-top">
         <button class="sc-ic" data-a="close" aria-label="Sluiten">✕</button>
         <span class="sc-count" hidden></span>
@@ -274,7 +369,7 @@ async function open() {
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
     el.querySelector('[data-a=torch]').hidden = !track.getCapabilities?.().torch;
-    msg('Houd de kaart in het kader, plat en goed belicht.');
+    msg(HINT);
     loop();
   } catch (e) {
     msg(`Camera lukt niet (${esc(e.name === 'NotAllowedError' ? 'geen toestemming gegeven' : e.message || e.name)}).<br>
@@ -301,26 +396,54 @@ function frameBox() {
   return {x: (fr.left - vr.left - ox) / s, y: (fr.top - vr.top - oy) / s, w: fr.width / s, h: fr.height / s};
 }
 
+// Omgekeerd: een vak in beeldpixels naar schermcoördinaten (voor de groene omlijning).
+function showDet(b) {
+  const d = el.querySelector('.sc-det'), f = el.querySelector('.sc-frame');
+  f.classList.toggle('got', !!b);
+  if (!b) { d.hidden = true; return; }
+  const vw = video.videoWidth, vh = video.videoHeight, vr = video.getBoundingClientRect(), cr = el.querySelector('.sc-cam').getBoundingClientRect();
+  const s = Math.max(vr.width / vw, vr.height / vh), ox = (vr.width - vw * s) / 2 + vr.left - cr.left, oy = (vr.height - vh * s) / 2 + vr.top - cr.top;
+  Object.assign(d.style, {left: ox + b.x * s + 'px', top: oy + b.y * s + 'px', width: b.w * s + 'px', height: b.h * s + 'px'});
+  d.hidden = false;
+}
+
+const HINT = 'Houd de kaart in beeld, plat en goed belicht. Hij hoeft niet precies in het kader.';
+const TIPS = ['Kom iets dichterbij, zodat de kaart het kader ongeveer vult.',
+  'Schittering? Kantel de kaart een klein beetje of zet de lamp uit/aan.',
+  'Leg de kaart op een egale, lichte of donkere ondergrond.',
+  'Houd de telefoon recht boven de kaart en even stil.'];
 async function loop() {
   if (running) return; running = true;
-  let busyMsg = false;
+  let k = 0, misses = 0, seen = 0;
   while (running) {
     if (paused || current || !video.videoWidth) { await sleep(250); continue; }
     try {
       await getWorker();
-      if (!busyMsg) { msg('Houd de kaart in het kader, plat en goed belicht.'); busyMsg = true; }
-      const hit = await identify(video, video.videoWidth, video.videoHeight, frameBox());
+      const vw = video.videoWidth, vh = video.videoHeight, guide = frameBox();
+      const det = detectCard(video, vw, vh, guide);
+      seen = det ? seen + 1 : 0;
+      showDet(det);
+      // Kaart gevonden: daaruit lezen; om de paar keer (en altijd zonder kaart) een ander stuk rond het kader.
+      // Bij twijfel ook de iets grotere kaart proberen (zwarte rand niet gezien, of witte rand).
+      const phase = k % 3, useDet = det && (phase !== 2 || misses < 2);
+      const box = !useDet ? variantBox(guide, k++) : phase === 1 && misses >= 1 ? det.raw || growFrame(det) : det;
+      if (det && det.w < guide.w * 0.55) msg('Kaart gezien. Kom iets dichterbij.');
+      else if (det) msg('Kaart gezien, lezen…');
+      else if (misses >= 3) msg(TIPS[(misses >> 1) % TIPS.length]);
+      else msg(HINT);
+      const hit = await identify(video, vw, vh, box);
       if (!running || current) continue;
       if (hit && !rejected(hit.card.id)) {
+        misses = 0;
         // Twijfelgeval: pas tonen als het volgende frame hetzelfde oplevert.
-        if (hit.sure || last?.card.id === hit.card.id) { found(hit); last = null; }
-        else last = hit;
-      } else last = null;
+        if (hit.sure || last?.card.id === hit.card.id) { found(hit); last = null; showDet(null); }
+        else { last = hit; msg(`Bijna: ${hit.card.name}? Even stil houden…`); }
+      } else { last = null; misses++; if (useDet) k++; }
     } catch (e) {
       msg(navigator.onLine ? 'Er ging iets mis: ' + e.message : 'Geen internet: scannen heeft Scryfall nodig.');
       await sleep(2000);
     }
-    await sleep(150);
+    await sleep(120);
   }
 }
 const rejectedIds = new Map();
@@ -344,7 +467,7 @@ function showResult() {
   r.querySelector('.sc-fin').innerHTML = fins.length > 1 ? fins.map(f => `<button type="button" data-fin="${f}" class="${f === finish ? 'on' : ''}">${FIN[f]}</button>`).join('') : '';
   r.hidden = false; msg('');
 }
-function resume() { current = null; el.querySelector('.sc-res').hidden = true; msg('Houd de kaart in het kader, plat en goed belicht.'); }
+function resume() { current = null; el.querySelector('.sc-res').hidden = true; msg(HINT); }
 function reject() { if (current) rejectedIds.set(current.card.id, Date.now() + 6000); resume(); }
 function addCurrent() {
   const c = current.card;
@@ -385,7 +508,11 @@ async function fromPhoto(file) {
     let box = {x: 0, y: 0, w: bmp.width, h: bmp.height};
     if (box.w / box.h > CARD_AR) { const w = box.h * CARD_AR; box = {x: (box.w - w) / 2, y: 0, w, h: box.h}; }
     else { const h = box.w / CARD_AR; box = {x: 0, y: (box.h - h) / 2, w: box.w, h}; }
-    const hit = await identify(bmp, bmp.width, bmp.height, box);
+    // Eerst de kaart in de foto zoeken; lukt dat niet, dan een paar uitsneden rond het midden proberen.
+    const det = detectCard(bmp, bmp.width, bmp.height, variantBox(box, 1));
+    const boxes = [...(det ? [det] : []), box, variantBox(box, 1), variantBox(box, 4)];
+    let hit = null;
+    for (const b of boxes) if ((hit = await identify(bmp, bmp.width, bmp.height, b))) break;
     if (hit) found(hit);
     else msg('Kaart niet herkend. Fotografeer de kaart van dichtbij, recht van boven, zonder schittering.<br><button class="btn" data-a="photo">Nog een foto</button>', true);
   } catch (e) { msg('Foto lezen mislukt: ' + esc(e.message) + '<br><button class="btn" data-a="photo">Nog een foto</button>', true); }
@@ -403,5 +530,5 @@ function mountButton() {
 mountButton();
 
 // Voor testen: window.mtgScan.parseInfo(tekst) enz.
-window.mtgScan = {open, close, parseInfo: t => parseInfo(t, setCodes || new Set()), cleanName, identify, loadSets, similar};
+window.mtgScan = {open, close, parseInfo: t => parseInfo(t, setCodes || new Set()), cleanName, identify, loadSets, similar, detectCard, variantBox};
 }
