@@ -10,9 +10,15 @@ body.scanning{overflow:hidden}
 .sc-frame{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%);
   width:min(84vw,calc(68dvh * 63 / 88));aspect-ratio:63/88;border-radius:4.5%/3.2%;
   box-shadow:0 0 0 200vmax rgba(0,0,0,.45);border:2px solid rgba(255,255,255,.85)}
+.sc-frame{transition:border-color .2s}
+.sc-frame.got{border-color:rgba(255,255,255,.35)}
+.sc-frame.got::before,.sc-frame.got::after,.sc-frame.got .sc-l{opacity:0}
 .sc-frame::before,.sc-frame::after{content:"";position:absolute;left:4%;right:20%;border:1.5px dashed rgba(230,184,92,.9);border-radius:6px}
 .sc-frame::before{top:2.5%;height:8.5%}
 .sc-frame::after{right:40%;bottom:1.5%;height:9%}
+/* gevonden kaart (randdetectie) */
+.sc-det{position:absolute;border:3px solid #3ddc84;border-radius:4.5%/3.2%;box-shadow:0 0 12px rgba(61,220,132,.6);pointer-events:none;transition:all .12s linear}
+.sc-det[hidden]{display:none}
 .sc-l{position:absolute;font:600 11px/1 Inter,system-ui,sans-serif;color:#e6b85c;text-shadow:0 1px 2px #000;letter-spacing:.02em}
 .sc-name{top:12%;left:5%}
 .sc-info{bottom:11.5%;left:5%}
