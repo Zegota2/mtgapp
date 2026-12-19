@@ -15,4 +15,6 @@ Opslag: localStorage op het apparaat (`mtg.collection.v1`, `mtg.prices.v1`, `mtg
 - `sw.js`, `manifest.webmanifest`, `icons/`: installeerbaar op Android/pc, app-schil werkt offline.
 
 Opslag: localStorage op het apparaat (`mtg.collection.v1`, `mtg.prices.v1`, `mtg.settings.v1`). Gebruik Exporteer/Importeer om over te zetten. Plaatjes-URL's worden niet opgeslagen maar afgeleid uit het Scryfall-ID, zodat ook een collectie van ruim 10.000 regels binnen de opslaglimiet van de browser (~5 MB) past.
+Versie: `version.js` (`nr` + `datum`). **Verhoog `nr` bij elke wijziging die live gaat.** Het nummer staat onder Meer > Over, samen met het moment waarop de site gepubliceerd is (de Last-Modified van GitHub Pages, verandert vanzelf bij elke deploy). `sw.js` gebruikt het nummer als cachenaam, dus een nieuw nummer ververst ook de offline-cache. Staat er live een hoger nummer dan het geladen nummer, dan toont de app een knop om te herladen.
+
 Kaartgegevens en plaatjes: Scryfall. Niet verbonden aan Wizards of the Coast.
