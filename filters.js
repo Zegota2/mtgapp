@@ -1,6 +1,6 @@
-/* Advanced search filters, shared by Add (app.js) and the deck builder (decks.js).
+/* Advanced search filters, shared by the collection tab (app.js, context 'add') and the deck builder (decks.js).
    Builds a Scryfall query from picklists; the "owned" filter is applied client-side from mtg.collection.v1.
-   Public: window.MTGFilters = {button(ctx), bind(rootEl, ctx, onApply), query(ctx), owned(ctx), active(ctx), keep(ctx), collect(...)} */
+   Public: window.MTGFilters = {button(ctx), bind(rootEl, ctx, onApply), query(ctx), owned(ctx), setOwned(ctx, mode), active(ctx), keep(ctx), collect(...)} */
 'use strict';
 {
 const K = 'mtg.filters.v1', K_SETS = 'mtg.sets.v1';
@@ -17,7 +17,11 @@ const CMODES = [['>=','Including'],['=','Exactly'],['<=','At most']];
 const EMPTY = () => ({sets:[], c:[], cOp:'>=', id:[], idOp:'<=', prod:[], prodOp:'or', types:[], typeOp:'and', sub:'', r:[],
   mvOp:'=', mv:'', powOp:'=', pow:'', touOp:'=', tou:'', own:'all'});
 
+/* contexts where the page itself has the collection / all cards switch, so it is not part of the filter sheet */
+const PAGE_OWN = new Set(['add']);
+
 let all = load(K, {});
+const blank = ctx => Object.assign(EMPTY(), PAGE_OWN.has(ctx) ? {own: owned(ctx)} : {});
 const st = ctx => {
   const o = all[ctx] || {};
   if (typeof o.set === 'string') { if (o.set && !o.sets) o.sets = [o.set.toLowerCase()]; delete o.set; }     // v1: one set
@@ -50,7 +54,15 @@ function query(ctx) {
   return p.filter(Boolean).join(' ');
 }
 const owned = ctx => st(ctx).own;
-const active = ctx => { const q = query(ctx); return (q ? q.split(/ (?![^(]*\))/).length : 0) + (owned(ctx) !== 'all' ? 1 : 0); };
+const setOwned = (ctx, mode) => { st(ctx).own = mode; persist(); };
+const active = ctx => { const q = query(ctx); return (q ? q.split(/ (?![^(]*\))/).length : 0) + (owned(ctx) !== 'all' && !PAGE_OWN.has(ctx) ? 1 : 0); };
+
+/* the filters that a collection row can answer by itself; rest = are there filters that need Scryfall? */
+function local(ctx) {
+  const s = st(ctx), sets = new Set(s.sets.map(x => x.toLowerCase()));
+  const other = s.c.length || s.id.length || s.prod.length || s.types.length || s.sub.trim() || ['mv','pow','tou'].some(k => String(s[k]).trim() !== '');
+  return {rest: !!other, ok: e => (!sets.size || sets.has(e.set)) && (!s.r.length || s.r.includes((e.rarity || '')[0]))};
+}
 
 /* owned check by card name (any printing counts) */
 function ownedNames() {
@@ -95,7 +107,7 @@ function button(ctx) {
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M6 12h12M10 19h4"/></svg><span class="lbl">Filters</span>${n ? `<span class="flt-n">${n}</span>` : ''}</button>`;
 }
 function summary(ctx) {
-  const q = query(ctx), o = owned(ctx);
+  const q = query(ctx), o = PAGE_OWN.has(ctx) ? 'all' : owned(ctx);
   const own = o === 'own' ? 'in collection' : o === 'not' ? 'not in collection' : '';
   if (!q && !own) return '';
   return `<p class="flt-sum"><code>${esc(q)}</code>${own ? ` <span class="chip">${own}</span>` : ''} <button type="button" class="flt-clear" data-flt-clear="${esc(ctx)}">Clear</button></p>`;
@@ -119,9 +131,9 @@ function open(ctx, onApply) {
   d.innerHTML = `<form method="dialog" class="flt-form">
     <div class="flt-head"><h3>Filters</h3><button type="button" class="flt-x" data-close aria-label="Close">×</button></div>
     <div class="flt-body">
-      <fieldset><legend>Collection</legend>
+      ${PAGE_OWN.has(ctx) ? '' : `<fieldset><legend>Collection</legend>
         <div class="flt-seg">${[['all','Both'],['own','In collection'],['not','Not in collection']].map(([v, l]) =>
-          `<label><input type="radio" name="own" value="${v}" ${s.own === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>
+          `<label><input type="radio" name="own" value="${v}" ${s.own === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>`}
       <fieldset class="flt-sets"><legend>Set <span class="sub">any of</span></legend>
         <div class="flt-picked"></div>
         <input type="search" class="flt-setq" placeholder="Search sets by name or code" autocomplete="off" aria-label="Search sets">
@@ -141,16 +153,17 @@ function open(ctx, onApply) {
   const f = d.querySelector('form');
   const picked = new Set(s.sets.map(x => x.toLowerCase()));
   const read = () => {
-    const fd = new FormData(f), n = EMPTY();
-    for (const k of ['cOp','idOp','prodOp','typeOp','sub','mvOp','mv','powOp','pow','touOp','tou','own']) n[k] = (fd.get(k) ?? '').toString().trim();
+    const fd = new FormData(f), n = blank(ctx);
+    for (const k of ['cOp','idOp','prodOp','typeOp','sub','mvOp','mv','powOp','pow','touOp','tou']) n[k] = (fd.get(k) ?? '').toString().trim();
     for (const k of ['c','id','prod','r','types']) n[k] = fd.getAll(k);
+    if (fd.has('own')) n.own = fd.get('own');
     n.sets = [...picked];
     all[ctx] = n;
   };
   const prev = () => { read(); const q = query(ctx); d.querySelector('.flt-prev').innerHTML = q ? 'Scryfall: <code>' + esc(q) + '</code>' : 'No card filters set.'; };
   f.addEventListener('input', prev); f.addEventListener('change', prev); prev();
   d.querySelector('[data-close]').onclick = () => d.close();
-  d.querySelector('[data-reset]').onclick = () => { all[ctx] = EMPTY(); persist(); open(ctx, onApply); };
+  d.querySelector('[data-reset]').onclick = () => { all[ctx] = blank(ctx); persist(); open(ctx, onApply); };
   f.onsubmit = e => { e.preventDefault(); read(); persist(); d.close(); curApply?.(); };
   /* set picker: search box + checkbox list; picked sets stay on top and as removable chips */
   let setList = [];
@@ -175,8 +188,8 @@ function open(ctx, onApply) {
 /* bind every filter button / clear link inside rootEl */
 function bind(rootEl, ctx, onApply) {
   rootEl.querySelectorAll(`[data-flt="${ctx}"]`).forEach(b => b.onclick = () => open(ctx, onApply));
-  rootEl.querySelectorAll(`[data-flt-clear="${ctx}"]`).forEach(b => b.onclick = () => { all[ctx] = EMPTY(); persist(); onApply?.(); });
+  rootEl.querySelectorAll(`[data-flt-clear="${ctx}"]`).forEach(b => b.onclick = () => { all[ctx] = blank(ctx); persist(); onApply?.(); });
 }
 
-window.MTGFilters = {button, summary, bind, open, query, owned, active, keep, collect};
+window.MTGFilters = {button, summary, bind, open, query, local, owned, setOwned, active, keep, collect};
 }
