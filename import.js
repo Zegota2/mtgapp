@@ -137,35 +137,17 @@ function parse(text) {
 }
 
 /* ---------- Scryfall ---------- */
-let last = 0;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function sf(path, opts = {}, gap = 110, signal, onWait) {
-  for (let attempt = 0; ; attempt++) {
-    if (signal?.aborted) throw new DOMException('afgebroken', 'AbortError');
-    const wait = Math.max(0, last + gap - Date.now()); last = Date.now() + wait;
-    if (wait) await sleep(wait);
-    let res;
-    try {
-      res = await fetch(API + path, {...opts, signal, headers: {'Accept': 'application/json', ...(opts.body ? {'Content-Type': 'application/json'} : {})}});
-    } catch (e) {
-      if (e.name === 'AbortError' || attempt >= 4) throw e;
-      onWait?.('Geen verbinding, opnieuw proberen…'); await sleep(2000 * (attempt + 1)); continue;
-    }
-    if (res.status === 429) {                                 // te veel verzoeken: Scryfall blokkeert 30 s
-      if (attempt >= 4) throw new Error('Scryfall vraagt om te wachten (HTTP 429)');
-      onWait?.('Scryfall vraagt even pauze, 30 seconden wachten…'); await sleep(31000); last = Date.now(); continue;
-    }
-    if (res.status >= 500 && attempt < 4) { await sleep(2000 * (attempt + 1)); continue; }
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) { const e = new Error(j.details || 'HTTP ' + res.status); e.status = res.status; throw e; }
-    return j;
-  }
+async function sf(path, opts = {}, signal, onWait) {
+  const res = await scryFetch(API + path, {...opts, signal}, {patient: true, onWait});
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(j.details || 'HTTP ' + res.status); e.status = res.status; throw e; }
+  return j;
 }
 const setKey = s => fold(s).replace(/\b(the|edition|set|core|magic)\b/g, '').replace(/[^a-z0-9]/g, '');
 let setsMap = null;
 async function loadSets(signal) {
   if (setsMap) return setsMap;
-  const r = await sf('/sets', {}, 110, signal);
+  const r = await sf('/sets', {}, signal);
   const m = new Map();
   for (const s of r.data) { if (!m.has(norm(s.name))) m.set(norm(s.name), s.code); if (!m.has('k:' + setKey(s.name))) m.set('k:' + setKey(s.name), s.code); }
   return setsMap = m;
@@ -210,7 +192,7 @@ async function resolve(items, {signal, onProgress, onWait} = {}) {
   // Scryfall weigert een heel verzoek als één identifier ongeldig is (HTTP 400/422). Noemt de melding de plek, dan
   // gaat alleen die eruit; anders gaan alle regels uit dit verzoek door naar hun volgende opzoekstap (bv. naam + set).
   const lookup = async ids => {
-    try { requests++; return (await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids})}, 550, signal, onWait)).data || []; }
+    try { requests++; return (await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids})}, signal, onWait)).data || []; }
     catch (e) {
       if (!(e.status >= 400 && e.status < 500 && e.status !== 429)) throw e;
       const at = +(/index\D{0,3}(\d+)/i.exec(e.message)?.[1] ?? -1);
@@ -253,7 +235,7 @@ async function resolve(items, {signal, onProgress, onWait} = {}) {
     for (const extra of f.code ? [` e:${f.code}`, ''] : ['']) {
       try {
         requests++;
-        const r = await sf('/cards/search?unique=prints&order=released&q=' + encodeURIComponent(q + extra), {}, 550, signal, onWait);
+        const r = await sf('/cards/search?unique=prints&order=released&q=' + encodeURIComponent(q + extra), {}, signal, onWait);
         const c = r.data?.find(x => (x.finishes || []).includes(f.fin));
         if (c) { f.ps.forEach(p => { p.card = c; p.refined = true; }); break; }
       } catch (e) { if (e.name === 'AbortError' || !(e.status >= 400 && e.status < 500)) throw e; }

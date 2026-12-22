@@ -28,15 +28,12 @@ function price(c, finish) {
   return v == null ? 'geen prijs' : new Intl.NumberFormat('nl-NL', {style:'currency', currency:k.toUpperCase()}).format(+v);
 }
 
-/* ---------- Scryfall (rustig aan: max ~8 verzoeken per seconde) ---------- */
-let lastCall = 0;
+/* ---------- Scryfall (tempo: zie scryfall.js) ---------- */
 const lookups = new Map();                                     // zelfde vraag niet twee keer stellen
 async function sf(path) {
   if (lookups.has(path)) return lookups.get(path);
   const p = (async () => {
-    const wait = Math.max(0, lastCall + 125 - Date.now()); lastCall = Date.now() + wait;
-    if (wait) await sleep(wait);
-    const res = await fetch(API + path, {headers: {Accept: 'application/json'}});
+    const res = await scryFetch(API + path);
     if (res.status === 404) return null;
     if (!res.ok) { lookups.delete(path); throw new Error('Scryfall ' + res.status); }
     return res.json();

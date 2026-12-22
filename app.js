@@ -26,14 +26,9 @@ let settings = Object.assign({cur:'eur'}, load(KEY_SET, {}));
 const persist = () => { const ok = save(KEY_COL, col.map(slim)); save(KEY_PRICES, prices); window.dispatchEvent(new CustomEvent('mtg:collection')); return ok; };
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
-/* ---------- Scryfall met nette rate limit (max ~10/s) ---------- */
-let last = 0;
-async function sf(path, opts = {}) {
-  const wait = Math.max(0, last + 110 - Date.now());
-  last = Date.now() + wait;
-  if (wait) await new Promise(r => setTimeout(r, wait));
-  const res = await fetch(path.startsWith('http') ? path : API + path,
-    {...opts, headers: {'Accept': 'application/json', ...(opts.body ? {'Content-Type': 'application/json'} : {})}});
+/* ---------- Scryfall (tempo en wachten: zie scryfall.js) ---------- */
+async function sf(path, opts, wait) {
+  const res = await scryFetch(path.startsWith('http') ? path : API + path, opts, wait);
   const j = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(j.details || ('HTTP ' + res.status)); e.status = res.status; throw e; }
   return j;
@@ -125,21 +120,30 @@ $('#colList').onclick = openItem;
 $('#colList').onkeydown = ev => { if (ev.key === 'Enter') openItem(ev); };
 
 /* ---------- prijzen verversen (75 per verzoek) ---------- */
-async function refreshPrices(quiet) {
-  const ids = [...new Set(col.map(e => e.sid))];
-  if (!ids.length) return;
+const olderThan = ms => [...new Set(col.map(e => e.sid))].filter(id => !(Date.now() - prices[id]?.at < ms));
+/* Haalt alleen prijzen op die ouder zijn dan maxAge en bewaart tussendoor, zodat een onderbroken ronde later verdergaat. */
+async function refreshPrices(quiet, maxAge) {
+  const ids = olderThan(maxAge);
+  if (!ids.length) { if (!quiet && col.length) toast('Prijzen zijn al bijgewerkt'); return; }
   const btn = $('#refreshPrices'); btn.disabled = true;
+  let done = 0, error = null;
   try {
-    for (let i = 0; i < ids.length; i += 75) {
-      btn.textContent = `Bezig… ${Math.min(i + 75, ids.length)}/${ids.length}`;
-      const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: ids.slice(i, i + 75).map(id => ({id}))})});
+    while (done < ids.length) {
+      const batch = ids.slice(done, done + 75);
+      btn.textContent = `Bezig… ${done + batch.length}/${ids.length}`;
+      const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: batch.map(id => ({id}))})},
+        {patient: true, onWait: msg => btn.textContent = msg});
       r.data.forEach(c => prices[c.id] = pickPrices(c));
+      done += batch.length;
+      if (done % 750 === 0) save(KEY_PRICES, prices);
     }
-    persist(); render(); if (!quiet) toast('Prijzen bijgewerkt');
-  } catch (e) { toast('Prijzen ophalen mislukt: ' + e.message); }
-  finally { btn.disabled = false; btn.textContent = 'Prijzen verversen'; }
+  } catch (e) { error = e; }
+  btn.disabled = false; btn.textContent = 'Prijzen verversen';
+  if (done) { save(KEY_PRICES, prices); window.dispatchEvent(new CustomEvent('mtg:collection')); render(); }
+  if (error) toast(`Prijzen ophalen gestopt bij ${done} van ${ids.length}: ${error.message}`);
+  else if (!quiet) toast('Prijzen bijgewerkt');
 }
-$('#refreshPrices').onclick = () => refreshPrices(false);
+$('#refreshPrices').onclick = () => refreshPrices(false, 3600e3);
 
 /* ---------- zoeken: één zoekbalk voor je collectie en voor alle kaarten ---------- */
 let next = null, acSel = -1, acTimer, searchNo = 0;
@@ -596,7 +600,7 @@ async function resolveBulk(items, title) {
   const found = new Map(), list = [...uniq.values()];
   for (let i = 0; i < list.length; i += 75) {
     toast(`Kaarten opzoeken… ${Math.min(i + 75, list.length)}/${list.length}`);
-    const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: list.slice(i, i + 75)})});
+    const r = await sf('/cards/collection', {method: 'POST', body: JSON.stringify({identifiers: list.slice(i, i + 75)})}, {patient: true, onWait: toast});
     for (const c of r.data) {
       prices[c.id] = pickPrices(c);
       const names = [c.name, ...(c.card_faces || []).map(f => f.name)].map(n => n.toLowerCase());
@@ -775,7 +779,6 @@ window.mtgCollection = {
   }
 };
 show(location.hash.slice(1) || 'collection');
-const stale = col.some(e => !prices[e.sid] || Date.now() - prices[e.sid].at > 12 * 3600e3);
-if (stale && navigator.onLine) refreshPrices(true);
+if (navigator.onLine) refreshPrices(true, 12 * 3600e3);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
