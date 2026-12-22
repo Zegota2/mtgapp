@@ -454,7 +454,7 @@ function apply() {
     .sort((a, b) => 'n fin ref ns'.indexOf(a.why) - 'n fin ref ns'.indexOf(b.why) || a.line - b.line).slice(0, 1000);
   const r = {at: Date.now(), file: fileName, imported: n, head: parsed.head, miss, check};
   saveReport(r); addButtons();
-  location.hash = 'collection';
+  window.mtgCollection.show();
   drawAfter(r, undo);
 }
 const missText = () => missing.rows.map(x => `${x.qty} ${x.name}${x.setCode ? ` (${x.setCode.toUpperCase()})${x.cn ? ' ' + x.cn : ''}` : ''}${x.finish !== 'nonfoil' ? ' *F*' : ''}`).join('\n');
@@ -481,9 +481,9 @@ function open(file) {
   if (file) readFile(file);
 }
 
-/* Knoppen: in Toevoegen naast "Lijst plakken", en in Meer > Back-up. */
+/* Knoppen: in Collectie naast "Lijst plakken", en in Meer > Back-up. */
 function addButtons() {
-  const row = $('#view-add .bulkrow');
+  const row = $('#view-collection .bulkrow');
   if (row && !$('#openImport')) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost'; b.id = 'openImport'; b.textContent = 'Collectie importeren';
     b.onclick = () => open(); row.appendChild(b);

@@ -515,14 +515,14 @@ async function fromPhoto(file) {
   } catch (e) { msg('Foto lezen mislukt: ' + esc(e.message) + '<br><button class="btn" data-a="photo">Nog een foto</button>', true); }
 }
 
-/* ---------- knop op het Toevoegen-scherm ---------- */
+/* ---------- knop op het Collectie-scherm ---------- */
 function mountButton() {
-  const view = $('#view-add'); if (!view || $('#scanOpen')) return;
+  const row = $('#view-collection .addrow'); if (!row || $('#scanOpen')) return;
   const b = document.createElement('button');
   b.type = 'button'; b.id = 'scanOpen'; b.className = 'btn scan-open';
-  b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="8.5" y="7" width="7" height="10" rx="1"/></svg>Scan een kaart met de camera';
+  b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="8.5" y="7" width="7" height="10" rx="1"/></svg>Kaart scannen';
   b.onclick = open;
-  view.insertBefore(b, view.querySelector('.bulkrow') || view.firstChild);
+  row.prepend(b);
 }
 mountButton();
 

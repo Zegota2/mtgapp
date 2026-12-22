@@ -8,6 +8,8 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const COND = {MT:'Mint',NM:'Near Mint',EX:'Excellent',GD:'Good',LP:'Light Played',PL:'Played',PO:'Poor'};
 const FIN = {nonfoil:'Normaal',foil:'Foil',etched:'Etched foil'};
 
+const F = window.MTGFilters;
+
 /* ---------- opslag ---------- */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('Opslaan mislukt: ' + e.message); return false; } };
@@ -57,18 +59,19 @@ function ago(ts) {
 
 /* ---------- tabs ---------- */
 function show(view) {
+  if (view === 'add') { view = 'collection'; setScope('all'); search(); }      // oude link: Toevoegen zit nu in Collectie
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'view-' + view);
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
   if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
-  if (view === 'add') setTimeout(() => $('#q').focus(), 50);
   window.dispatchEvent(new CustomEvent('mtg:view', {detail: view}));
 }
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => show(b.dataset.view));
 window.addEventListener('hashchange', () => show(location.hash.slice(1) || 'collection'));
 
 /* ---------- collectie renderen ---------- */
+const CHUNK = 120;                              // regels per keer tekenen; de rest volgt bij het scrollen
+let colRows = [], drawn = 0, listKey = '';
 function render() {
-  const f = $('#colFilter').value.trim().toLowerCase();
   const sort = $('#colSort').value;
   let total = 0, count = 0, oldest = Infinity;
   const rows = col.map(e => {
@@ -80,12 +83,21 @@ function render() {
   $('#totalValue').textContent = fmt(total);
   $('#countLine').textContent = `${count} ${count === 1 ? 'kaart' : 'kaarten'}, ${col.length} ${col.length === 1 ? 'regel' : 'regels'}`;
   $('#priceAge').textContent = col.length ? ago(oldest === Infinity ? 0 : oldest) : '';
-  let list = rows.filter(r => !f || (r.e.name + ' ' + r.e.setName + ' ' + r.e.set).toLowerCase().includes(f));
+  $('#colEmpty').hidden = col.length > 0 || scope() !== 'own';
+  if (scope() !== 'own') { colRows = []; drawn = 0; listKey = ''; $('#colList').innerHTML = ''; markOwned(); return; }
+  const w = wanted(), hits = w.remote ? ownHits(w.remote) : null, loc = F.local('add');
+  const list = rows.filter(({e}) => loc.ok(e) && (!w.text || `${e.name} ${e.setName} ${e.set} ${e.cn}`.toLowerCase().includes(w.text))
+    && (!hits || hits.oids.has(e.oid) || hits.names.has(e.name)));
   const by = {value: (a, b) => (b.sum ?? -1) - (a.sum ?? -1), unit: (a, b) => (b.unit ?? -1) - (a.unit ?? -1) || (b.sum ?? -1) - (a.sum ?? -1), name: (a, b) => a.e.name.localeCompare(b.e.name),
     added: (a, b) => b.e.added - a.e.added, set: (a, b) => a.e.setName.localeCompare(b.e.setName) || (parseInt(a.e.cn) - parseInt(b.e.cn))};
   list.sort(by[sort]);
-  $('#colEmpty').hidden = col.length > 0;
-  $('#colList').innerHTML = list.map(({e, unit, sum}) => `
+  const key = [sort, w.text, w.remote, F.query('add')].join('|');
+  const n = key === listKey ? Math.max(CHUNK, drawn) : CHUNK;       // zelfde lijst: scrollpositie houden
+  colRows = list; listKey = key; drawn = Math.min(n, list.length);
+  $('#colList').innerHTML = colRows.slice(0, drawn).map(rowHtml).join('') || (col.length && !hits?.busy ? '<li class="empty">Niets gevonden in je collectie.</li>' : '');
+  ownHint(w, hits);
+}
+const rowHtml = ({e, unit, sum}) => `
     <li class="item" data-id="${esc(e.id)}" tabindex="0">
       ${e.img ? `<img src="${esc(e.img)}" alt="" loading="lazy">` : '<div class="ph">?</div>'}
       <div>
@@ -95,9 +107,13 @@ function render() {
           <span class="tag">${esc(e.cond)}</span>${e.lang !== 'en' ? `<span class="tag">${esc(e.lang.toUpperCase())}</span>` : ''}</div>
       </div>
       <div class="pr"><strong>${sum == null ? '<span>geen prijs</span>' : esc(fmt(sum))}</strong>${e.qty > 1 && unit != null ? `<span>${esc(fmt(unit))} p.st.</span>` : ''}</div>
-    </li>`).join('') || (col.length ? '<li class="empty">Niets gevonden.</li>' : '');
+    </li>`;
+function drawMore() {
+  if (drawn >= colRows.length) return;
+  const from = drawn; drawn = Math.min(drawn + CHUNK, colRows.length);
+  $('#colList').insertAdjacentHTML('beforeend', colRows.slice(from, drawn).map(rowHtml).join(''));
 }
-$('#colFilter').oninput = render;
+window.addEventListener('scroll', () => { if (!$('#view-collection').hidden && innerHeight + scrollY > document.documentElement.scrollHeight - 1500) drawMore(); }, {passive: true});
 $('#colSort').onchange = () => { settings.sort = $('#colSort').value; save(KEY_SET, settings); render(); };
 const openItem = ev => { const li = ev.target.closest('.item'); if (li) openEdit(col.find(e => e.id === li.dataset.id)); };
 $('#colList').onclick = openItem;
@@ -129,15 +145,69 @@ async function refreshPrices(quiet, maxAge) {
 }
 $('#refreshPrices').onclick = () => refreshPrices(false, 3600e3);
 
-/* ---------- zoeken ---------- */
-let next = null, acSel = -1, acTimer;
+/* ---------- zoeken: één zoekbalk voor je collectie en voor alle kaarten ---------- */
+let next = null, acSel = -1, acTimer, searchNo = 0;
 const q = $('#q'), ac = $('#ac');
+function scope() { return F.owned('add'); }     // own = mijn collectie, all = alle kaarten, not = niet in collectie
+function setScope(v) {
+  F.setOwned('add', v);
+  $(`#scope input[value=${v}]`).checked = true;
+  $('#colTools').hidden = v !== 'own';
+  $('#searchAll').hidden = true;
+  q.placeholder = v === 'own' ? 'Zoek in je collectie' : 'Kaartnaam, of setcode + nummer';
+  clearTimeout(acTimer); ac.hidden = true;
+}
+$('#scope').onchange = ev => { setScope(ev.target.value); search(); };
+$('#searchAll').onclick = () => { setScope('all'); search(); scrollTo(0, 0); };
+$('#addMore').onclick = () => { const r = $('#bulkRow'); r.hidden = !r.hidden; $('#addMore').setAttribute('aria-expanded', !r.hidden); };
+function showCollection() { q.value = ''; setScope('own'); search(); show('collection'); }
+
+/* Zoeken in je collectie gebeurt op het apparaat. Alleen voor filters die niet in de collectie staan (kleur, type, kosten)
+   en voor Scryfall-zoektermen (t:dragon) halen we bij Scryfall op welke kaarten voldoen. */
+const isSyntax = t => /(^|[\s(-])[a-z]+(:|[<>!]?=|[<>])\S/i.test(t);
+let submitted = '';                             // Scryfall-zoektermen pas opzoeken na Zoek/Enter, niet bij elke letter
+function wanted() {
+  const t = q.value.trim(), syn = isSyntax(t), loc = F.local('add');
+  const term = syn && submitted === t ? t : '';
+  return {pending: syn && !term, text: syn ? '' : t.toLowerCase(), remote: loc.rest || term ? [term, F.query('add'), 'game:paper'].filter(Boolean).join(' ') : ''};
+}
+let hitsNow = null;
+function ownHits(query) {
+  if (hitsNow?.query === query && !hitsNow.error) return hitsNow;
+  const h = hitsNow = {query, oids: new Set(), names: new Set(), busy: true, part: ''};
+  (async () => {
+    let url = '/cards/search?unique=cards&order=name&q=' + encodeURIComponent(query), page = 0;
+    try {
+      while (url && hitsNow === h && scope() === 'own') {
+        const r = await sf(url);
+        for (const c of r.data) { if (c.oracle_id) h.oids.add(c.oracle_id); h.names.add(c.name); }
+        page++; url = r.has_more ? r.next_page : null;
+        if (url) { h.part = ` ${page}/${Math.ceil(r.total_cards / 175)}`; if (hitsNow === h && scope() === 'own') render(); await new Promise(x => setTimeout(x, 500)); }   // Scryfall: max 2 zoekopdrachten per seconde
+      }
+    } catch (e) { if (e.status !== 404) h.error = e.message; }
+    h.busy = false;
+    if (hitsNow !== h) return;
+    if (scope() !== 'own') { if (url) hitsNow = null; return; }
+    if (h.error) { $('#searchHint').textContent = 'Zoeken mislukt: ' + h.error; $('#colList').innerHTML = ''; colRows = []; drawn = 0; }
+    else render();
+  })();
+  return h;
+}
+function ownHint(w, hits) {
+  const n = colRows.reduce((s, r) => s + r.e.qty, 0), on = w.text || w.remote || F.query('add');
+  $('#searchHint').textContent = w.pending ? 'Tik op Zoek om deze zoekopdracht uit te voeren.' : !on ? '' : hits?.busy ? `Zoeken…${hits.part}` : `${n} ${n === 1 ? 'kaart' : 'kaarten'} gevonden in je collectie.`;
+  $('#searchAll').hidden = !on;
+  $('#searchAll').textContent = q.value.trim() ? `Zoek “${q.value.trim()}” in alle kaarten` : 'Zoek met deze filters in alle kaarten';
+}
+
 q.oninput = () => {
   clearTimeout(acTimer); const v = q.value.trim();
+  if (scope() === 'own') { acTimer = setTimeout(render, 150); return; }
   if (v.length < 2 || /^\w{2,6}\s+\S+$/.test(v) && /\d/.test(v)) { ac.hidden = true; return; }
   acTimer = setTimeout(async () => {
     try {
       const r = await sf('/cards/autocomplete?q=' + encodeURIComponent(v));
+      if (q.value.trim() !== v || scope() === 'own') return;
       acSel = -1;
       ac.innerHTML = r.data.slice(0, 10).map(n => `<li>${esc(n)}</li>`).join('');
       ac.hidden = !r.data.length;
@@ -154,11 +224,9 @@ q.onkeydown = ev => {
 };
 ac.onclick = ev => { const li = ev.target.closest('li'); if (li) { q.value = li.textContent; ac.hidden = true; search(true); } };
 document.addEventListener('click', ev => { if (!ev.target.closest('.ac-wrap')) ac.hidden = true; });
-$('#searchForm').onsubmit = ev => { ev.preventDefault(); ac.hidden = true; search(); };
+$('#searchForm').onsubmit = ev => { ev.preventDefault(); clearTimeout(acTimer); ac.hidden = true; q.blur(); search(); };
 
-const F = window.MTGFilters;
 function drawFilterUi() {
-  if (!F) return;
   $('#fltBtnAdd').innerHTML = F.button('add'); $('#fltSumAdd').innerHTML = F.summary('add');
   F.bind($('#searchForm'), 'add', () => { drawFilterUi(); search(); }); F.bind($('#fltSumAdd'), 'add', () => { drawFilterUi(); search(); });
 }
@@ -166,30 +234,34 @@ drawFilterUi();
 
 async function getPage(url) { return sf(url); }
 async function search(exactName) {
-  const v = q.value.trim(), fq = F ? F.query('add') : '', own = F ? F.owned('add') : 'all';
-  const grid = $('#results');
-  if (!v && !fq && own === 'all') { grid.innerHTML = ''; $('#moreResults').hidden = true; return; }
-  grid.innerHTML = '<p class="hint">Zoeken…</p>'; $('#moreResults').hidden = true;
+  const v = q.value.trim(), fq = F.query('add'), own = scope(), no = ++searchNo;
+  const grid = $('#results'), hint = $('#searchHint');
+  submitted = v; next = null; resultsCache = []; grid.innerHTML = ''; $('#moreResults').hidden = true;
+  render();
+  if (own === 'own') return;
+  if (!v && !fq) {
+    hint.innerHTML = 'Typ een naam, bijvoorbeeld <code>Lightning Bolt</code>, een setcode met nummer zoals <code>woe 12</code>, of een Scryfall-zoekopdracht zoals <code>t:dragon c:r</code>.'; return;
+  }
+  hint.textContent = 'Zoeken…';
   try {
     const m = !fq && own === 'all' && v.match(/^([a-z0-9]{2,6})\s+([0-9]+[a-z★†]*)$/i);
     if (m) {                                    // setcode + verzamelnummer: direct openen
       const c = await sf(`/cards/${m[1].toLowerCase()}/${encodeURIComponent(m[2])}`);
-      grid.innerHTML = ''; resultsCache = [c]; drawResults([c], false); openAdd(c); return;
-    }
-    if (!v && !fq) {                            // alleen collectie-filter: Scryfall heeft een zoekterm nodig
-      grid.innerHTML = '<p class="hint">Typ ook een naam of kies een filter (bijvoorbeeld set of type), dan zoek ik daarbinnen.</p>'; return;
+      if (no !== searchNo) return;
+      hint.textContent = ''; resultsCache = [c]; drawResults([c], false); openAdd(c); return;
     }
     const text = exactName ? `!"${v}"` : v;
     const full = [text, fq, 'game:paper'].filter(Boolean).join(' ');
     const r = await F.collect('add', getPage, '/cards/search?unique=prints&order=released&q=' + encodeURIComponent(full));
+    if (no !== searchNo) return;                // intussen is er iets anders gezocht
     resultsCache = r.cards; next = r.next;
     if (!r.cards.length && !next) throw Object.assign(new Error('Geen kaarten'), {status: 404});
     drawResults(r.cards, false);
-    $('#searchHint').textContent = own === 'all'
+    hint.textContent = own === 'all'
       ? `${r.raw.total_cards} drukken gevonden. Tik op een kaart om toe te voegen.`
-      : `${r.cards.length}${next ? '+' : ''} drukken ${own === 'own' ? 'uit' : 'niet in'} je collectie. Tik op een kaart om toe te voegen.`;
+      : `${r.cards.length}${next ? '+' : ''} drukken die niet in je collectie zitten. Tik op een kaart om toe te voegen.`;
   } catch (e) {
-    grid.innerHTML = `<p class="hint">${e.status === 404 ? 'Geen kaarten gevonden.' : 'Zoeken mislukt: ' + esc(e.message)}</p>`;
+    if (no === searchNo) hint.textContent = e.status === 404 ? 'Geen kaarten gevonden.' : 'Zoeken mislukt: ' + e.message;
   }
 }
 let resultsCache = [];
@@ -204,11 +276,23 @@ function drawResults(cards, append) {
   const grid = $('#results');
   if (append) grid.insertAdjacentHTML('beforeend', html); else grid.innerHTML = html;
   $('#moreResults').hidden = !next;
+  markOwned();
+}
+function markOwned() {                          // zoekresultaten: laat zien hoeveel je er van deze druk al hebt
+  const cells = document.querySelectorAll('#results .res'); if (!cells.length) return;
+  const have = new Map(); col.forEach(e => have.set(e.sid, (have.get(e.sid) || 0) + e.qty));
+  cells.forEach(b => {
+    const n = have.get(b.dataset.id); let t = b.querySelector('.have');
+    if (!n) { t?.remove(); return; }
+    if (!t) { t = document.createElement('span'); t.className = 'have'; b.append(t); }
+    t.textContent = `${n}×`; t.title = 'In je collectie';
+  });
 }
 $('#results').onclick = ev => { const b = ev.target.closest('.res'); if (b) openAdd(resultsCache.find(c => c.id === b.dataset.id)); };
 $('#moreResults').onclick = async () => {
   if (!next) return;
-  try { const r = await F.collect('add', getPage, next); next = r.next; resultsCache.push(...r.cards); drawResults(r.cards, true); }
+  const no = searchNo;
+  try { const r = await F.collect('add', getPage, next); if (no !== searchNo) return; next = r.next; resultsCache.push(...r.cards); drawResults(r.cards, true); }
   catch (e) { toast('Laden mislukt: ' + e.message); }
 };
 
@@ -412,7 +496,7 @@ $('#bulkAdd').onclick = () => {
     else col.push({id: uid(), sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number, rarity: c.rarity,
       finish: x.finish, cond, lang: 'en', qty, img: img(c, 'small'), imgLarge: img(c, 'normal'), added: Date.now()});
   }
-  persist(); render(); bulk.close(); show('collection');
+  persist(); bulk.close(); showCollection();
   undoToast(`${n} kaarten toegevoegd`, () => { col = JSON.parse(before); persist(); render(); });
 };
 
@@ -494,9 +578,10 @@ async function versionInfo() {
   } catch {}
 }
 window.addEventListener('mtg:view', e => { if (e.detail === 'settings') versionInfo(); });
-render(); storageInfo(); versionInfo();
+setScope(col.length ? 'own' : 'all'); search(); storageInfo(); versionInfo();
 /* ---------- koppeling voor andere modules (scan.js) ---------- */
 window.mtgCollection = {
+  show: showCollection,                         // naar het Collectie-scherm, zonder zoekterm
   // Voeg een Scryfall-kaart direct toe; geeft een functie terug die het weer ongedaan maakt.
   add(c, {qty = 1, finish = 'nonfoil', cond = 'NM', lang = 'en'} = {}) {
     prices[c.id] = pickPrices(c);
