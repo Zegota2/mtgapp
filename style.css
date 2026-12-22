@@ -95,15 +95,49 @@ input:focus-visible,select:focus-visible,button:focus-visible,.btn:focus-within{
 
 dialog{border:0;border-radius:16px;padding:0;background:var(--panel);color:var(--ink);width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px)}
 dialog::backdrop{background:#000a}
-#dlgForm{padding:16px;display:grid;gap:12px}
-.dlg-head{display:grid;grid-template-columns:110px minmax(0,1fr);gap:14px;align-items:start}
-.dlg-head img{width:110px;border-radius:5px;aspect-ratio:488/680;object-fit:cover;background:var(--line)}
-.prices{font-size:14px;margin:6px 0;font-variant-numeric:tabular-nums}
+/* kaartpopup: op telefoon schermvullend, op breed scherm kaart links en bediening rechts */
+#dlg{width:100vw;max-width:none;height:100dvh;max-height:none;border-radius:0;overflow:hidden}
+#dlgForm{height:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-y pinch-zoom;display:flex;flex-direction:column;gap:10px;
+  padding:env(safe-area-inset-top) 12px 0}
+.kp-head{display:flex;align-items:center;gap:8px;padding-top:6px}
+.kp-head h3{flex:1;overflow-wrap:anywhere}
+.kp-x{font:inherit;font-size:28px;line-height:1;width:44px;height:44px;flex:none;border:0;background:none;color:var(--mute);cursor:pointer}
+.kp-stage{position:relative;display:flex;justify-content:center;flex:none;overflow-x:clip}
+.kp-stage img{width:max(220px,min(100%,(100dvh - 370px)*488/680));aspect-ratio:488/680;border-radius:4.75%/3.5%;object-fit:cover;background:var(--line)}
+.kp-stage img.loading{opacity:.25}
+.kp-nav{position:absolute;top:50%;translate:0 -50%;z-index:1;width:44px;height:64px;padding:0;border:0;border-radius:10px;background:#000a;color:#fff;cursor:pointer;display:grid;place-items:center}
+.kp-nav svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.kp-nav:disabled{opacity:.25;cursor:default}
+#dlgPrev{left:0}#dlgNext{right:0}
+.kp-body{display:grid;gap:10px;flex:1 0 auto;align-content:start}
+.kp-meta{display:flex;justify-content:space-between;gap:12px}
+.kp-meta span:last-child{white-space:nowrap}
+.kp-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kp-count{border:1px solid var(--line);border-radius:12px;padding:8px}
+.kp-count.foil{border-color:var(--gold)}
+.kp-lbl{display:flex;justify-content:space-between;gap:6px;font-size:14px;margin-bottom:6px;font-variant-numeric:tabular-nums}
+.kp-count.foil b{color:var(--gold)}
+.kp-lbl span{color:var(--mute);white-space:nowrap}
+.kp-body .hint{margin:0}
+.kp-move{white-space:normal}
+#dlgForm .dlg-foot{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);margin:0 -12px;
+  padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+@media(min-width:700px){
+  #dlg{width:min(860px,calc(100vw - 32px));height:fit-content;max-height:calc(100dvh - 32px);border-radius:16px}
+  #dlgForm{display:grid;grid-template-columns:minmax(0,400px) minmax(0,1fr);grid-template-rows:auto 1fr auto;gap:12px 24px;padding:20px 20px 0;height:auto;max-height:calc(100dvh - 32px)}
+  .kp-stage{grid-row:1/3;align-self:start}
+  .kp-stage img{width:min(100%,(100dvh - 140px)*488/680)}
+  .kp-head{grid-column:2;grid-row:1;padding:0}
+  .kp-body{grid-column:2}
+  #dlgForm .dlg-foot{grid-column:1/-1;margin:0 -20px;padding:12px 20px}
+}
 label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 .stepper{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:4px}
 .stepper button{font:inherit;font-size:20px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
-.stepper input{text-align:center}
+.stepper button:disabled{opacity:.35}
+.stepper input{text-align:center;padding:10px 4px;font-weight:600;appearance:textfield}
+.stepper input::-webkit-inner-spin-button{display:none}
 .dlg-foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .grow{flex:1}
 
@@ -111,7 +145,6 @@ label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
   background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;transition:.2s;pointer-events:none;z-index:20;max-width:90vw}
 .toast.show{opacity:1;transform:translateX(-50%)}
 @media(prefers-reduced-motion:reduce){.toast,.res img{transition:none}}
-@media(max-width:420px){.dlg-head{grid-template-columns:84px minmax(0,1fr)}.dlg-head img{width:84px}}
 
 .bulkrow{margin-bottom:12px}
 #bulkForm{padding:16px;display:grid;gap:12px}
