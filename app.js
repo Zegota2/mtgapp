@@ -248,7 +248,7 @@ async function search(exactName) {
     if (m) {                                    // setcode + verzamelnummer: direct openen
       const c = await sf(`/cards/${m[1].toLowerCase()}/${encodeURIComponent(m[2])}`);
       if (no !== searchNo) return;
-      hint.textContent = ''; resultsCache = [c]; drawResults([c], false); openAdd(c); return;
+      hint.textContent = ''; resultsCache = [c]; drawResults([c], false); openAdd(c, {plus: true}); return;
     }
     const text = exactName ? `!"${v}"` : v;
     const full = [text, fq, 'game:paper'].filter(Boolean).join(' ');
@@ -296,84 +296,231 @@ $('#moreResults').onclick = async () => {
   catch (e) { toast('Laden mislukt: ' + e.message); }
 };
 
-/* ---------- dialoog: toevoegen en bewerken ---------- */
+/* ---------- dialoog: kaart bekijken, aantallen aanpassen, bladeren door drukken ----------
+   Een 'plek' is druk + conditie + taal. De tellers tonen per afwerking wat je op die plek hebt.
+   Wijzigingen staan in dlgDraft tot je opslaat, zodat je tussendoor naar andere drukken kunt bladeren. */
 const dlg = $('#dlg');
-let dlgCard = null, dlgEntry = null, dlgPrints = [];
-function finishesOf(c) { return (c.finishes?.length ? c.finishes : ['nonfoil']).filter(f => FIN[f]); }
-function fillDialog(c) {
+let dlgCard = null, dlgPrints = [], dlgRun = 0;
+let dlgDraft = new Map();     // plek|afwerking -> {card, finish, cond, lang, qty}
+let dlgPlus = null;           // afwerking waarvan er alvast 1 bij staat (scanner, setcode + nummer); reist mee tot je een teller aanraakt
+let dlgOrigin = null;         // plek waarmee de popup openging, voor 'hierheen verplaatsen'
+let dlgSaved = null;          // regel in de collectie na opslaan
+const finishesOf = c => { const f = (c.finishes || []).filter(x => FIN[x]); return f.length ? f : ['nonfoil']; };
+const dlgKey = (sid, finish, cond, lang) => [sid, finish, cond, lang].join('|');
+const entryKey = e => dlgKey(e.sid, e.finish, e.cond, e.lang);
+const ownedQty = key => col.reduce((n, e) => e.sid === key.slice(0, e.sid.length) && entryKey(e) === key ? n + e.qty : n, 0);
+const dlgPlace = () => ({card: dlgCard, cond: $('#dlgCond').value, lang: $('#dlgLang').value});
+const samePlace = (a, b) => a.card.id === b.card.id && a.cond === b.cond && a.lang === b.lang;
+const plusFinish = () => { const fs = finishesOf(dlgCard); return fs.includes(dlgPlus) ? dlgPlus : fs[0]; };
+function dlgQty(p, finish) {
+  const key = dlgKey(p.card.id, finish, p.cond, p.lang);
+  return (dlgDraft.get(key)?.qty ?? ownedQty(key)) + (dlgPlus && samePlace(p, dlgPlace()) && plusFinish() === finish ? 1 : 0);
+}
+function setQty(p, finish, qty) { dlgDraft.set(dlgKey(p.card.id, finish, p.cond, p.lang), {...p, finish, qty: Math.max(0, qty)}); }
+function settlePlus() { if (dlgPlus) { const p = dlgPlace(), f = plusFinish(), n = dlgQty(p, f); dlgPlus = null; setQty(p, f, n); } }
+const placeFinishes = p => Object.keys(FIN).filter(f => finishesOf(p.card).includes(f) || dlgQty(p, f) > 0);
+
+function drawCounts() {
+  const p = dlgPlace(), pr = p.card.prices || {};
+  $('#dlgCounts').innerHTML = placeFinishes(p).map(f => `
+    <div class="kp-count${f === 'nonfoil' ? '' : ' foil'}" data-fin="${f}">
+      <div class="kp-lbl"><b>${esc(FIN[f])}</b><span>${esc(fmt(priceOf(pr, f)))}</span></div>
+      <div class="stepper">
+        <button type="button" data-step="-1" aria-label="${esc(FIN[f])}: één minder">−</button>
+        <input type="number" min="0" value="${dlgQty(p, f)}" inputmode="numeric" aria-label="Aantal ${esc(FIN[f].toLowerCase())}">
+        <button type="button" data-step="1" aria-label="${esc(FIN[f])}: één meer">+</button>
+      </div>
+    </div>`).join('');
+  drawState();
+}
+function drawState() {
+  const p = dlgPlace();
+  document.querySelectorAll('#dlgCounts .kp-count').forEach(d => d.querySelector('[data-step="-1"]').disabled = !dlgQty(p, d.dataset.fin));
+  // Hele stapel naar deze druk/conditie/taal overzetten (bijvoorbeeld verkeerde druk geïmporteerd)
+  const o = dlgOrigin, n = o && !samePlace(o, p) ? placeFinishes(o).reduce((s, f) => s + dlgQty(o, f), 0) : 0;
+  $('#dlgMove').hidden = !n;
+  if (n) $('#dlgMove').textContent = `Verplaats mijn ${n}× ${o.card.set.toUpperCase()} #${o.card.collector_number} (${COND[o.cond] || o.cond}, ${o.lang.toUpperCase()}) hierheen`;
+  // Zelfde druk, maar in een andere conditie of taal
+  const also = col.filter(e => e.sid === p.card.id && (e.cond !== p.cond || e.lang !== p.lang));
+  $('#dlgAlso').hidden = !also.length;
+  $('#dlgAlso').textContent = 'Van deze druk heb je ook: ' + also.map(e => `${e.qty}× ${FIN[e.finish].toLowerCase()}, ${COND[e.cond] || e.cond}, ${e.lang.toUpperCase()}`).join(' · ');
+  const ch = dlgChanges(), delta = ch.reduce((s, x) => s + x.qty - x.was, 0);
+  $('#dlgSave').disabled = !ch.length;
+  $('#dlgSave').textContent = ch.length && ch.every(x => x.qty > x.was) ? `${delta} toevoegen` : ch.length && ch.every(x => !x.qty) ? 'Verwijderen' : 'Opslaan';
+  $('#dlgCancel').textContent = ch.length ? 'Annuleer' : 'Sluiten';
+}
+function dlgChanges() {
+  const all = new Map(dlgDraft);
+  if (dlgPlus) { const p = dlgPlace(), finish = plusFinish(); all.set(dlgKey(p.card.id, finish, p.cond, p.lang), {...p, finish, qty: dlgQty(p, finish)}); }
+  return [...all].map(([key, d]) => ({...d, key, was: ownedQty(key)})).filter(d => d.qty !== d.was);
+}
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+function showImage(c, dir) {
+  const el = $('#dlgImg'), urls = [img(c, 'large'), img(c, 'normal')].filter(Boolean);
+  el.alt = c.name; el.style.transform = '';
+  if (el.dataset.src === urls[0]) return;
+  el.dataset.src = urls[0] || '';
+  el.classList.add('loading');                                    // vorige druk niet laten staan terwijl de nieuwe laadt
+  el.onload = () => {
+    el.classList.remove('loading');
+    if (dir && !calm.matches) el.animate([{transform: `translateX(${dir * 70}px)`, opacity: 0}, {transform: 'none', opacity: 1}], {duration: 180, easing: 'ease-out'});
+  };
+  let i = 0;
+  el.onerror = () => { if (++i < urls.length) el.src = urls[i]; };
+  if (urls.length) el.src = urls[0]; else el.removeAttribute('src');
+}
+function fillDialog(c, dir = 0) {
   dlgCard = c;
-  $('#dlgImg').src = img(c, 'normal'); $('#dlgImg').alt = c.name;
+  showImage(c, dir);
   $('#dlgName').textContent = c.name;
-  $('#dlgSet').textContent = `${c.set_name} (${c.set.toUpperCase()}) #${c.collector_number} · ${c.rarity}`;
-  const p = pickPrices(c);
-  $('#dlgPrices').textContent = finishesOf(c).map(f => `${FIN[f]}: ${fmt(priceOf(p, f))}`).join(' · ');
+  $('#dlgSet').textContent = `${c.set.toUpperCase()} #${c.collector_number}${c.rarity ? ' · ' + c.rarity : ''}`;
   $('#dlgLink').href = c.scryfall_uri?.startsWith('https://') ? c.scryfall_uri : 'https://scryfall.com';
-  const cur = $('#dlgFinish').value;
-  $('#dlgFinish').innerHTML = finishesOf(c).map(f => `<option value="${f}">${FIN[f]}</option>`).join('');
-  if (finishesOf(c).includes(cur)) $('#dlgFinish').value = cur;
-  const fh = $('#dlgFinishHint'), fs = finishesOf(c);              // druk zonder normale versie: uitleggen hoe je dat oplost
-  if (fh) { fh.hidden = fs.includes('nonfoil'); fh.textContent = `Deze druk bestaat alleen als ${fs.map(f => FIN[f].toLowerCase()).join(' of ')}. Is jouw kaart niet foil, kies dan bij Druk / printing een andere versie.`; }
+  drawCounts(); drawPosition();
 }
-async function loadPrints(c) {
-  const sel = $('#dlgPrint');
-  sel.innerHTML = `<option value="${esc(c.id)}">${esc(c.set_name)} #${esc(c.collector_number)}</option>`;
-  dlgPrints = [c];
+function drawPosition() {
+  const i = dlgPrints.findIndex(x => x.id === dlgCard.id);
+  $('#dlgPrint').value = dlgCard.id;
+  $('#dlgPos').textContent = dlgPrints.length > 1 ? `${i + 1} van ${dlgPrints.length}` : '';
+  $('#dlgPrev').hidden = $('#dlgNext').hidden = dlgPrints.length < 2;
+  const had = document.activeElement;
+  $('#dlgPrev').disabled = i <= 0; $('#dlgNext').disabled = i >= dlgPrints.length - 1;
+  if (had?.disabled) $(had.id === 'dlgNext' ? '#dlgPrev' : '#dlgNext').focus();     // anders raken de pijltjestoetsen hun focus kwijt
+  for (const x of [dlgPrints[i - 1], dlgPrints[i + 1]]) if (x && dlgPrints.length > 1) new Image().src = img(x, 'large');   // buren alvast laden
+}
+function drawPrints() {
+  $('#dlgPrint').innerHTML = dlgPrints.map(x => { const p = priceOf(x.prices, 'nonfoil') ?? priceOf(x.prices, 'foil');
+    return `<option value="${esc(x.id)}">${esc(x.set_name)} (${esc(x.set.toUpperCase())}) #${esc(x.collector_number)}${p == null ? '' : ' · ' + esc(fmt(p))}</option>`; }).join('');
+  drawPosition();
+}
+async function loadPrints(c, run) {
   try {
-    const r = await sf(c.prints_search_uri || `/cards/search?unique=prints&q=oracleid:${c.oracle_id}`);
-    if (dlgCard?.oracle_id !== c.oracle_id) return;
-    dlgPrints = r.data.filter(x => x.games?.includes('paper') ?? true);
-    if (!dlgPrints.some(x => x.id === c.id)) dlgPrints.unshift(c);
-    sel.innerHTML = dlgPrints.map(x => `<option value="${esc(x.id)}">${esc(x.set_name)} (${esc(x.set.toUpperCase())}) #${esc(x.collector_number)}${x.prices?.eur ? ' · €' + esc(x.prices.eur) : ''}</option>`).join('');
-    sel.value = dlgCard.id;
-  } catch { /* alleen de huidige druk */ }
+    let url = c.prints_search_uri || `/cards/search?unique=prints&order=released&q=oracleid:${c.oracle_id}`, all = [];
+    while (url) {                                                 // basislanden hebben honderden drukken, dus meerdere pagina's
+      const r = await sf(url);
+      if (run !== dlgRun) return;
+      all = all.concat(r.data.filter(x => x.games?.includes('paper') ?? true));
+      dlgPrints = all.some(x => x.id === dlgCard.id) ? all : [dlgCard, ...all];
+      drawPrints();
+      url = r.has_more ? r.next_page : null;
+      if (url) await new Promise(ok => setTimeout(ok, 500));      // zoeken mag bij Scryfall max 2x per seconde
+      if (run !== dlgRun) return;
+    }
+  } catch { /* alleen de drukken die al geladen zijn */ }
 }
-$('#dlgPrint').onchange = () => { const c = dlgPrints.find(x => x.id === $('#dlgPrint').value); if (c) fillDialog(c); };
-function openAdd(c) {
+function goPrint(dir) {
+  const i = dlgPrints.findIndex(x => x.id === dlgCard.id), c = i < 0 ? null : dlgPrints[i + dir];
+  if (c) fillDialog(c, dir);
+  return !!c;
+}
+function openCard(c, {cond, lang, plus = null}) {
+  const run = ++dlgRun;
+  dlgDraft = new Map(); dlgPlus = plus; dlgOrigin = null; dlgSaved = null; dlgPrints = [c];
+  for (const [id, v] of [['#dlgCond', cond], ['#dlgLang', lang]]) {
+    if (![...$(id).options].some(o => o.value === v)) $(id).add(new Option(v, v));      // taal of conditie uit een import die niet in de lijst staat
+    $(id).value = v;
+  }
+  $('#dlgImg').dataset.src = '';
+  fillDialog(c); drawPrints();
+  if (!plus && placeFinishes(dlgPlace()).some(f => dlgQty(dlgPlace(), f))) dlgOrigin = dlgPlace();
+  if (!dlg.open) dlg.showModal();
+  $('#dlgForm').scrollTop = 0;
+  (plus ? $('#dlgSave') : $('#dlgClose')).focus({preventScroll: true});
+  return run;
+}
+// plus: afwerking waarvan er alvast 1 bij geteld wordt (true = normaal)
+function openAdd(c, {plus = null, lang} = {}) {
   if (!c) return;
-  dlgEntry = null; $('#dlgQty').value = 1; $('#dlgCond').value = 'NM'; $('#dlgLang').value = 'en';
-  $('#dlgFinish').value = 'nonfoil';
-  fillDialog(c); loadPrints(c);
-  $('#dlgSave').textContent = 'Toevoegen'; $('#dlgDelete').hidden = true;
-  dlg.showModal();
+  const mine = col.filter(e => e.sid === c.id);
+  const e = lang || plus ? null : mine.find(e => e.cond === 'NM' && e.lang === 'en') || mine[0];
+  loadPrints(c, openCard(c, {cond: e?.cond || 'NM', lang: lang || e?.lang || 'en', plus: plus === true ? 'nonfoil' : plus}));
 }
 async function openEdit(e) {
   if (!e) return;
-  dlgEntry = e;
-  $('#dlgQty').value = e.qty; $('#dlgCond').value = e.cond; $('#dlgLang').value = e.lang;
+  const p = prices[e.sid] || {}, has = f => col.some(x => x.sid === e.sid && x.finish === f);
+  const fins = [(p.eur ?? p.usd) != null || has('nonfoil') ? 'nonfoil' : '', (p.eur_foil ?? p.usd_foil) != null || has('foil') ? 'foil' : '', has('etched') ? 'etched' : ''].filter(Boolean);
   const stub = {id: e.sid, oracle_id: e.oid, name: e.name, set: e.set, set_name: e.setName, collector_number: e.cn,
-    rarity: e.rarity || '', finishes: ['nonfoil', 'foil', 'etched'], image_uris: {normal: e.imgLarge || e.img}, prices: prices[e.sid] || {}};
-  fillDialog(stub); $('#dlgFinish').value = e.finish;
-  $('#dlgSave').textContent = 'Opslaan'; $('#dlgDelete').hidden = false;
-  dlg.showModal();
-  try { const c = await sf('/cards/' + e.sid); if (dlgEntry === e) { prices[c.id] = pickPrices(c); fillDialog(c); $('#dlgFinish').value = e.finish; loadPrints(c); } }
-  catch { /* offline: stub blijft staan */ }
+    rarity: e.rarity || '', finishes: fins, image_uris: {small: e.img, normal: e.imgLarge || e.img, large: imgUrl(e.sid, 'large')}, prices: p};
+  const run = openCard(stub, {cond: e.cond, lang: e.lang});
+  try {
+    const c = await sf('/cards/' + e.sid); if (run !== dlgRun) return;
+    prices[c.id] = pickPrices(c); dlgPrints = [c]; fillDialog(c); drawPrints(); loadPrints(c, run);
+  } catch { /* offline: stub blijft staan */ }
 }
-dlg.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
-  const i = $('#dlgQty'); i.value = Math.max(1, (+i.value || 1) + +b.dataset.step);
-});
-$('#dlgCancel').onclick = () => dlg.close();
-$('#dlgDelete').onclick = () => {
-  const b = $('#dlgDelete');
-  if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Zeker weten?'; return; }
-  const gone = dlgEntry; col = col.filter(e => e !== gone); persist(); render(); dlg.close();
-  undoToast(`${gone.name} verwijderd`, () => { col.push(gone); persist(); render(); });
+
+$('#dlgPrint').onchange = () => { const c = dlgPrints.find(x => x.id === $('#dlgPrint').value); if (c) fillDialog(c); };
+$('#dlgCond').onchange = $('#dlgLang').onchange = drawCounts;
+$('#dlgPrev').onclick = () => goPrint(-1);
+$('#dlgNext').onclick = () => goPrint(1);
+$('#dlgCounts').onclick = ev => {
+  const b = ev.target.closest('[data-step]'); if (!b) return;
+  settlePlus();
+  const box = b.closest('.kp-count'), p = dlgPlace(), f = box.dataset.fin;
+  setQty(p, f, dlgQty(p, f) + +b.dataset.step);
+  box.querySelector('input').value = dlgQty(p, f); drawState();
 };
-dlg.addEventListener('close', () => { const b = $('#dlgDelete'); b.dataset.armed = ''; b.textContent = 'Verwijder'; });
+$('#dlgCounts').oninput = ev => { settlePlus(); setQty(dlgPlace(), ev.target.closest('.kp-count').dataset.fin, parseInt(ev.target.value) || 0); drawState(); };
+$('#dlgCounts').addEventListener('focusin', ev => { if (ev.target.matches('input')) ev.target.select(); });
+$('#dlgMove').onclick = () => {
+  const o = dlgOrigin, p = dlgPlace(), to = finishesOf(p.card);
+  for (const f of placeFinishes(o)) {
+    const n = dlgQty(o, f); if (!n) continue;
+    const t = to.includes(f) ? f : f === 'nonfoil' ? to[0] : to.find(x => x !== 'nonfoil') || to[0];
+    setQty(p, t, dlgQty(p, t) + n); setQty(o, f, 0);
+  }
+  drawCounts();
+};
+$('#dlgCancel').onclick = $('#dlgClose').onclick = () => dlg.close();
+dlg.addEventListener('close', () => { if (!dlg.open) dlgRun++; });
+dlg.addEventListener('keydown', ev => {
+  if (ev.target.matches('input,select') || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') { ev.preventDefault(); goPrint(ev.key === 'ArrowLeft' ? -1 : 1); }
+});
+/* swipen: de kaart volgt je vinger; naar links = volgende druk. Verticaal blijft gewoon scrollen. */
+let swipe = null;
+const swipeEnd = ok => {
+  const s = swipe; swipe = null; if (!s?.on) return;
+  if (!(ok && Math.abs(s.dx) > 50 && goPrint(s.dx < 0 ? 1 : -1))) $('#dlgImg').style.transform = '';
+};
+$('#dlgForm').addEventListener('touchstart', ev => {
+  if (swipe?.on) swipeEnd(false);
+  const t = ev.touches[0];
+  swipe = ev.touches.length > 1 ? null : {x: t.clientX, y: t.clientY, dx: 0, on: false};
+}, {passive: true});
+$('#dlgForm').addEventListener('touchmove', ev => {
+  if (!swipe) return;
+  const t = ev.touches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+  if (!swipe.on) {
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+    if (Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; }
+    swipe.on = true;
+  }
+  swipe.dx = dx;
+  const edge = (dx < 0 ? $('#dlgNext') : $('#dlgPrev')), stuck = edge.disabled || edge.hidden;
+  $('#dlgImg').style.transform = `translateX(${stuck ? dx / 5 : dx}px)`;
+}, {passive: true});
+$('#dlgForm').addEventListener('touchend', () => swipeEnd(true));
+$('#dlgForm').addEventListener('touchcancel', () => swipeEnd(false));
+
 $('#dlgForm').onsubmit = ev => {
   ev.preventDefault();
-  const c = dlgCard, qty = Math.max(1, parseInt($('#dlgQty').value) || 1);
-  const data = {sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name, cn: c.collector_number,
-    rarity: c.rarity, finish: $('#dlgFinish').value, cond: $('#dlgCond').value, lang: $('#dlgLang').value,
-    img: img(c, 'small') || dlgEntry?.img || '', imgLarge: img(c, 'normal') || dlgEntry?.imgLarge || ''};
-  if (c.prices && Object.keys(c.prices).length) prices[c.id] = c.prices.at ? c.prices : pickPrices(c);
-  if (dlgEntry) Object.assign(dlgEntry, data, {qty});
-  else {
-    const same = col.find(e => e.sid === data.sid && e.finish === data.finish && e.cond === data.cond && e.lang === data.lang);
-    if (same) same.qty += qty; else col.push({id: uid(), ...data, qty, added: Date.now()});
+  const ch = dlgChanges(); if (!ch.length) return;
+  const before = col.map(e => ({...e})), p = dlgPlace(), name = p.card.name, plus = !!dlgPlus;
+  const free = [];                                                // leeggemaakte regels hergebruiken: bij verplaatsen blijft de toevoegdatum staan
+  for (const d of ch.filter(d => !d.qty)) { free.push(...col.filter(e => entryKey(e) === d.key)); col = col.filter(e => entryKey(e) !== d.key); }
+  for (const d of ch.filter(d => d.qty)) {
+    const c = d.card, [first, ...rest] = col.filter(e => entryKey(e) === d.key);
+    if (c.prices && Object.keys(c.prices).length) prices[c.id] = c.prices.at ? c.prices : pickPrices(c);
+    if (first) { first.qty = d.qty; if (rest.length) col = col.filter(e => !rest.includes(e)); continue; }
+    col.push(Object.assign(free.shift() || {id: uid(), added: Date.now()}, {sid: c.id, oid: c.oracle_id, name: c.name, set: c.set, setName: c.set_name,
+      cn: c.collector_number, rarity: c.rarity, finish: d.finish, cond: d.cond, lang: d.lang, qty: d.qty, img: img(c, 'small'), imgLarge: img(c, 'normal')}));
   }
-  persist(); render(); dlg.close();
-  toast(dlgEntry ? 'Opgeslagen' : `${qty}× ${c.name} toegevoegd`);
-  if (!dlgEntry && /^[a-z0-9]{2,6}\s+\d/i.test(q.value.trim())) { q.select(); }
+  if (!persist()) { col = before; persist(); render(); return; }
+  dlgSaved = col.find(e => e.sid === p.card.id && e.cond === p.cond && e.lang === p.lang) || col.find(e => ch.some(d => d.key === entryKey(e))) || null;
+  render(); dlg.close();
+  const n = ch.reduce((s, d) => s + d.qty - d.was, 0);
+  undoToast(n > 0 ? `${n}× ${name} toegevoegd` : n < 0 ? `${-n}× ${name} verwijderd` : `${name} opgeslagen`, () => { col = before; persist(); render(); });
+  if (plus && /^[a-z0-9]{2,6}\s+\d/i.test(q.value.trim())) q.select();
 };
 function undoToast(msg, undo) {
   const t = $('#toast'); t.innerHTML = `${esc(msg)} · <u style="pointer-events:auto;cursor:pointer">Ongedaan maken</u>`;
@@ -615,22 +762,19 @@ window.mtgCollection = {
     return () => { col = before; persist(); render(); };
   },
   count: () => ({rows: col.length, cards: col.reduce((s, e) => s + e.qty, 0)}),
-  // Open de bewerk-dialoog voor een regel uit de collectie (import.js: nakijken). done(true) als er iets veranderd is.
+  // Open de kaartpopup voor een regel uit de collectie (import.js: nakijken). done(true) als er iets veranderd is.
   edit({sid, finish, cond, lang}, done) {
     const e = col.find(x => x.sid === sid && (!finish || x.finish === finish) && (!cond || x.cond === cond) && (!lang || x.lang === lang))
       || col.find(x => x.sid === sid);
     if (!e) return false;
-    const was = JSON.stringify(e);
     openEdit(e);
-    dlg.addEventListener('close', () => done?.(!col.includes(e) || JSON.stringify(e) !== was, e), {once: true});
+    dlg.addEventListener('close', () => done?.(!!dlgSaved || !col.includes(e), dlgSaved || e), {once: true});
     return true;
   },
-  // Open de gewone toevoeg-dialoog (druk kiezen, aantal, conditie); done(true) als er iets is toegevoegd.
+  // Open de kaartpopup met alvast 1 exemplaar erbij geteld; done(true) als er iets is toegevoegd.
   openAdd(c, {finish, lang} = {}, done) {
     const n = col.reduce((s, e) => s + e.qty, 0);
-    openAdd(c);
-    if (lang) $('#dlgLang').value = lang;
-    if (finish && finishesOf(c).includes(finish)) $('#dlgFinish').value = finish;
+    openAdd(c, {plus: finish || true, lang});
     dlg.addEventListener('close', () => done?.(col.reduce((s, e) => s + e.qty, 0) !== n), {once: true});
   }
 };
