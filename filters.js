@@ -80,7 +80,7 @@ let setsP = null;
 function sets() {
   const c = load(K_SETS, null);
   if (c && Date.now() - c.at < 7 * 864e5) return Promise.resolve(c.list);
-  return setsP ||= fetch('https://api.scryfall.com/sets', {headers: {Accept: 'application/json'}}).then(r => r.json()).then(j => {
+  return setsP ||= scryFetch('https://api.scryfall.com/sets').then(r => r.json()).then(j => {
     const list = (j.data || []).filter(s => !s.digital && s.card_count > 0 && !['token','memorabilia','minigame'].includes(s.set_type))
       .sort((a, b) => (b.released_at || '').localeCompare(a.released_at || ''))
       .map(s => [s.code, s.name, (s.released_at || '').slice(0, 4)]);

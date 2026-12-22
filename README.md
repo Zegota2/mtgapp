@@ -4,6 +4,7 @@ Webapp om je Magic: The Gathering collectie te beheren, met kaartgegevens en pri
 Geen build-stap: gewoon statische bestanden. Draai lokaal met `python -m http.server` en open http://localhost:8000.
 
 - `index.html`, `style.css`, `app.js`: collectie, zoeken/toevoegen, prijzen, back-up.
+- `scryfall.js`: alle verzoeken aan de Scryfall-API lopen via `scryFetch`, dat het tempo bewaakt (max. 2/s voor zoeken en `/cards/collection`), bij HTTP 429 30 seconden wacht en netwerkfouten opnieuw probeert. Roep `api.scryfall.com` nergens rechtstreeks aan.
 - `decks.js`, `decks.css`: deckbouwer (aparte module).
 - `sync.js`, `sync-config.js`: optioneel inloggen en synchroniseren tussen apparaten via Supabase. Instellen: zie `SUPABASE.md`.
 - `sw.js`, `manifest.webmanifest`, `icons/`: installeerbaar op Android/pc, app-schil werkt offline.

@@ -33,12 +33,8 @@ const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d }
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) { toast('Opslaan mislukt: opslag vol?') } };
 const key = n => String(n||'').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g,'').trim();
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-let lastCall = 0;
 async function sf(path, opts) {
-  const wait = lastCall + 110 - Date.now(); if (wait > 0) await sleep(wait);
-  lastCall = Date.now();
-  const r = await fetch(API + path, {headers:{Accept:'application/json', ...(opts?.body ? {'Content-Type':'application/json'} : {})}, ...opts});
+  const r = await scryFetch(API + path, opts, {patient: !!opts?.body, onWait: toast});
   const j = await r.json().catch(() => ({}));
   if (!r.ok && r.status !== 404) throw new Error(j.details || ('Scryfall fout ' + r.status));
   return j;
@@ -368,8 +364,7 @@ let searching = 0;
 const hasFilters = () => !!window.MTGFilters?.query('deck');
 async function getPage(url) {
   if (!url.startsWith('http')) return sf(url);
-  const w = lastCall + 110 - Date.now(); if (w > 0) await sleep(w); lastCall = Date.now();
-  return (await fetch(url)).json();
+  return (await scryFetch(url)).json();
 }
 async function search(q, more) {
   const d = deck(); q = q.trim(); lastQuery = q;
