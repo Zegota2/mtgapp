@@ -32,10 +32,30 @@
 </header>
 
 <main>
-  <!-- COLLECTIE -->
+  <!-- COLLECTIE: zoeken in je collectie en in alle kaarten, en kaarten toevoegen -->
   <section class="view" id="view-collection">
-    <div class="toolbar">
-      <input type="search" id="colFilter" placeholder="Zoek in je collectie" autocomplete="off">
+    <form id="searchForm" class="toolbar" autocomplete="off">
+      <div class="ac-wrap">
+        <input type="search" id="q" placeholder="Zoek in je collectie" aria-label="Zoeken" enterkeyhint="search">
+        <ul class="ac" id="ac" hidden></ul>
+      </div>
+      <span id="fltBtnAdd"></span>
+      <button class="btn" type="submit">Zoek</button>
+    </form>
+    <div class="flt-seg scope" id="scope" role="radiogroup" aria-label="Waar zoeken">
+      <label><input type="radio" name="scope" value="own" checked><span>Mijn collectie</span></label>
+      <label><input type="radio" name="scope" value="all"><span>Alle kaarten</span></label>
+      <label><input type="radio" name="scope" value="not"><span>Niet in collectie</span></label>
+    </div>
+    <div id="fltSumAdd"></div>
+    <div class="addrow">
+      <button class="btn ghost" id="addMore" type="button" aria-expanded="false" aria-controls="bulkRow">Lijst toevoegen</button>
+    </div>
+    <div class="btnrow bulkrow" id="bulkRow" hidden>
+      <button class="btn ghost" id="openPrecon" type="button">Precon toevoegen</button>
+      <button class="btn ghost" id="openPaste" type="button">Lijst plakken</button>
+    </div>
+    <div class="toolbar" id="colTools">
       <select id="colSort" aria-label="Sorteren">
         <option value="value">Waarde (totaal)</option>
         <option value="unit">Waarde per stuk</option>
@@ -43,35 +63,17 @@
         <option value="added">Nieuwste</option>
         <option value="set">Set</option>
       </select>
+      <button class="btn ghost" id="refreshPrices" type="button">Prijzen verversen</button>
     </div>
-    <div class="actions">
-      <button class="btn ghost" id="refreshPrices">Prijzen verversen</button>
-    </div>
+    <p class="hint" id="searchHint" role="status"></p>
     <ul class="list" id="colList"></ul>
     <div class="empty" id="colEmpty" hidden>
       <p><strong>Nog geen kaarten.</strong></p>
-      <p>Ga naar <em>Toevoegen</em> om kaarten op naam te zoeken, of tik setcode en nummer in (bijvoorbeeld <code>mh3 123</code>).</p>
+      <p>Kies <em>Alle kaarten</em> om op naam of op setcode en nummer te zoeken (bijvoorbeeld <code>mh3 123</code>), of scan je kaarten met de camera.</p>
     </div>
-  </section>
-
-  <!-- TOEVOEGEN -->
-  <section class="view" id="view-add" hidden>
-    <form id="searchForm" class="toolbar" autocomplete="off">
-      <div class="ac-wrap">
-        <input type="search" id="q" placeholder="Kaartnaam, of setcode + nummer" enterkeyhint="search">
-        <ul class="ac" id="ac" hidden></ul>
-      </div>
-      <span id="fltBtnAdd"></span>
-      <button class="btn" type="submit">Zoek</button>
-    </form>
-    <div id="fltSumAdd"></div>
-    <p class="hint" id="searchHint">Tip: <code>Lightning Bolt</code>, <code>woe 12</code> of een Scryfall-zoekopdracht zoals <code>t:dragon c:r</code>.</p>
-    <div class="btnrow bulkrow">
-      <button class="btn ghost" id="openPrecon" type="button">Precon toevoegen</button>
-      <button class="btn ghost" id="openPaste" type="button">Lijst plakken</button>
-    </div>
+    <button class="btn ghost wide" id="searchAll" type="button" hidden></button>
     <div class="grid" id="results"></div>
-    <button class="btn ghost wide" id="moreResults" hidden>Meer resultaten</button>
+    <button class="btn ghost wide" id="moreResults" type="button" hidden>Meer resultaten</button>
   </section>
 
   <!-- DECKS (decks.js) -->
@@ -106,7 +108,6 @@
 
 <nav class="tabs">
   <button data-view="collection" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="12" height="16" rx="2"/><path d="M8 21h10a2 2 0 0 0 2-2V7"/></svg>Collectie</button>
-  <button data-view="add"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.3-4.3"/></svg>Toevoegen</button>
   <button data-view="decks"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="11" height="15" rx="2"/><path d="M7 6V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"/></svg>Decks</button>
   <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Meer</button>
 </nav>
